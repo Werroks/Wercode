@@ -2197,6 +2197,8 @@ impl Workspace {
         };
 
         v_flex()
+            .id("side-panel")
+            .test_support()
             .size_full()
             .bg(theme.sidebar)
             .child(
@@ -2566,7 +2568,12 @@ impl Workspace {
         let settings = &cx.global::<AppState>().settings;
         let on_right = settings.panel_on_right();
         let width = self.state.panel_width.unwrap_or(settings.panel_width).clamp(200., 800.);
-        let panel = resizable_panel().size(px(width)).size_range(px(200.)..px(800.)).child(self.render_panel(project, cx));
+        // Fixed: when the window changes size the terminals take the
+        // difference. Otherwise the panel grew and shrank with the window
+        // while the width kept for it did not, and hiding and showing it
+        // brought back a different width.
+        let panel =
+            resizable_panel().size(px(width)).size_range(px(200.)..px(800.)).fixed().child(self.render_panel(project, cx));
         let terminals = resizable_panel().child(project.terminals.clone());
         let this = cx.entity().downgrade();
         let panel_index = if on_right { 1 } else { 0 };
@@ -4017,6 +4024,68 @@ three
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "zero one\n");
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn the_side_panel_comes_back_as_wide_as_it_was(cx: &mut TestAppContext) {
+        let f = open(cx, "panelwidth");
+        let width = |cx: &mut TestAppContext| {
+            cx.update_window(f.window, |_, window, cx| {
+                // Two frames: the divider settles on the one after the first.
+                window.render_frame(cx);
+                window.render_frame(cx);
+                f32::from(window.find("side-panel").bounds().size.width)
+            })
+            .unwrap()
+        };
+        let resize = |cx: &mut TestAppContext, w: f32| {
+            cx.simulate_window_resize(f.window, gpui_kit::size(gpui_kit::px(w), gpui_kit::px(800.)));
+            cx.run_until_parked();
+        };
+        let toggle = |cx: &mut TestAppContext| {
+            press(cx, f.window, &["ctrl-shift-b"]);
+            cx.run_until_parked();
+        };
+        resize(cx, 1000.);
+        assert_eq!(width(cx), 300.);
+        // The window grows after its first frames, as it does when it opens
+        // maximized: the panel keeps its width, the terminals take the rest.
+        resize(cx, 1600.);
+        assert_eq!(width(cx), 300.);
+        resize(cx, 900.);
+        assert_eq!(width(cx), 300.);
+        // Hidden and shown again, it is as wide as before.
+        toggle(cx);
+        cx.update_window(f.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        assert!(cx.update_window(f.window, |_, window, _| window.try_find("side-panel").is_none()).unwrap());
+        toggle(cx);
+        assert_eq!(width(cx), 300.);
+        resize(cx, 1400.);
+        assert_eq!(width(cx), 300.);
+        // The divider still moves it, and the new width is kept.
+        let edge = cx.update_window(f.window, |_, window, _| window.find("side-panel").bounds().right()).unwrap();
+        let y = gpui_kit::px(400.);
+        cx.update_window(f.window, |_, window, cx| {
+            window.drag(gpui_kit::point(edge, y), gpui_kit::point(edge + gpui_kit::px(100.), y), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(width(cx), 400.);
+        assert_eq!(f.workspace.read_with(cx, |w, _| w.state.panel_width), Some(400.));
+        resize(cx, 1100.);
+        toggle(cx);
+        toggle(cx);
+        assert_eq!(width(cx), 400.);
+
+        // On the right it keeps its width the same way.
+        cx.update(|cx| crate::theme::change_settings(cx, |s| s.panel_side = "right".into())).unwrap();
+        cx.run_until_parked();
+        assert_eq!(width(cx), 400.);
+        resize(cx, 1500.);
+        assert_eq!(width(cx), 400.);
+        let right = cx.update_window(f.window, |_, window, _| window.find("side-panel").bounds().right()).unwrap();
+        assert_eq!(f32::from(right), 1500.);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

@@ -391,3 +391,7 @@
 "View: Zen Mode" = "Вид: режим «дзен»"
 "Zen mode. {keys} brings everything back." = "Режим «дзен». {keys} вернёт всё обратно."
 "Zen mode. \"View: Zen Mode\" in the command palette brings everything back." = "Режим «дзен». Команда «Вид: режим „дзен“» в палитре вернёт всё обратно."
+"No unsaved changes in {name}" = "В {name} нет несохранённых изменений"
+"Save {name} ({keys})" = "Сохранить {name} ({keys})"
+"Save {name}" = "Сохранить {name}"
+"Save ({keys})" = "Сохранить ({keys})"

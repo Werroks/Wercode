@@ -392,3 +392,7 @@
 "View: Zen Mode" = "视图：禅模式"
 "Zen mode. {keys} brings everything back." = "禅模式。按 {keys} 恢复全部界面。"
 "Zen mode. \"View: Zen Mode\" in the command palette brings everything back." = "禅模式。在命令面板中选择“视图：禅模式”即可恢复全部界面。"
+"No unsaved changes in {name}" = "{name} 没有未保存的更改"
+"Save {name} ({keys})" = "保存 {name}（{keys}）"
+"Save {name}" = "保存 {name}"
+"Save ({keys})" = "保存（{keys}）"

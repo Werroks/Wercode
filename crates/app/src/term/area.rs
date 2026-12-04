@@ -962,6 +962,14 @@ impl TerminalArea {
         self.tabs.iter().flat_map(|t| t.panes()).filter(|p| p.read(cx).is_busy()).count()
     }
 
+    /// The file on screen that Ctrl+S would save: with two side by side, the
+    /// one that has (or last had) the keyboard. None while a terminal, a diff
+    /// or the list of changes fills the centre.
+    pub fn shown_editor(&self, cx: &App) -> Option<Entity<EditorView>> {
+        let index = if Self::docked(cx) { self.shown(false)? } else { self.active };
+        self.tabs.get(index)?.editor().cloned()
+    }
+
     /// How many open files have edits that are not saved.
     pub fn unsaved_count(&self, cx: &App) -> usize {
         self.tabs.iter().flat_map(|t| t.editors()).filter(|e| e.read(cx).is_dirty()).count()

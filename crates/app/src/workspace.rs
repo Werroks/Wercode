@@ -1733,11 +1733,30 @@ impl Workspace {
         .detach();
     }
 
+    /// The save button in the title bar: Ctrl+S for the file on screen,
+    /// wherever the keyboard is.
+    fn save_shown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.project.as_ref().and_then(|p| p.terminals.read(cx).shown_editor(cx)) else { return };
+        editor.update(cx, |editor, cx| editor.save(|_, _| {}, window, cx));
+    }
+
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let hover = theme.secondary_hover;
         let on_right = cx.global::<AppState>().settings.panel_on_right();
         let name = self.project.as_ref().map_or_else(|| "Wercode".to_string(), |p| folder_name(&p.root));
+        // The save button follows the file on screen: it lights up while that
+        // file has edits that are not on disk yet.
+        let shown = self.project.as_ref().and_then(|p| p.terminals.read(cx).shown_editor(cx));
+        let unsaved = shown.as_ref().is_some_and(|e| e.read(cx).is_dirty());
+        let save_keys = crate::keymap::label_for("editor.save", cx);
+        let save_tip = match (shown.map(|e| e.read(cx).file_name()), save_keys) {
+            (Some(file), _) if !unsaved => tf("No unsaved changes in {name}", &[("name", &file)]),
+            (Some(file), Some(keys)) => tf("Save {name} ({keys})", &[("name", &file), ("keys", &keys)]),
+            (Some(file), None) => tf("Save {name}", &[("name", &file)]),
+            (None, Some(keys)) => tf("Save ({keys})", &[("keys", &keys)]),
+            (None, None) => t("Save").to_string(),
+        };
         TitleBar::new()
             .child(
                 h_flex()
@@ -1760,6 +1779,19 @@ impl Workspace {
                     .child(name)
                     .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground)),
             )
+            .when(self.project.is_some(), |bar| {
+                bar.child(
+                    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                        Button::new("title-save")
+                            .ghost()
+                            .xsmall()
+                            .icon(Lucide::Save)
+                            .disabled(!unsaved)
+                            .tooltip(save_tip)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_shown_file(window, cx))),
+                    ),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
@@ -2672,7 +2704,7 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
     use wercode_core::config::Settings;
     use wercode_core::state::{self, State};
 
@@ -3985,6 +4017,58 @@ three
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "zero one\n");
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn the_save_button_saves_the_file_on_screen(cx: &mut TestAppContext) {
+        let root = project_dir("savebutton");
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let f = open(cx, "savebutton");
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        let click = |cx: &mut TestAppContext| {
+            cx.update_window(f.window, |_, window, cx| window.click("title-save", cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let unsaved = |cx: &mut TestAppContext| area.read_with(cx, |a, cx| a.unsaved_count(cx));
+        let disk = || std::fs::read_to_string(&path).unwrap();
+
+        // Only a terminal is open: the button is there, with nothing to save.
+        cx.update_window(f.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        assert!(cx.update_window(f.window, |_, window, _| window.try_find("title-save").is_some()).unwrap());
+        assert!(area.read_with(cx, |a, cx| a.shown_editor(cx)).is_none());
+        click(cx);
+
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.open_file(path.clone(), None, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = area.read_with(cx, |a, cx| a.editor_for(&path, cx)).unwrap();
+        wait_until(cx, "the file's text", |cx| editor.read_with(cx, |e, cx| e.text(cx)) == "one\n");
+        cx.update_window(f.window, |_, window, cx| window.input("zero ", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(unsaved(cx), 1);
+        click(cx);
+        wait_until(cx, "the file on disk", |_| disk() == "zero one\n");
+        assert_eq!(unsaved(cx), 0);
+
+        // With the terminal below the files, the file above is the one saved,
+        // even while the keyboard is in the terminal.
+        cx.update(|cx| crate::theme::change_settings(cx, |s| s.layout = "terminal_below".into())).unwrap();
+        cx.update_window(f.window, |_, window, cx| window.input("two ", cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(crate::term::ToggleTerminal), cx))
+            .unwrap();
+        cx.run_until_parked();
+        let typing_in_file =
+            cx.update_window(f.window, |_, window, cx| editor.focus_handle(cx).contains_focused(window, cx)).unwrap();
+        assert!(!typing_in_file, "the keyboard should be in the terminal");
+        assert_eq!(unsaved(cx), 1);
+        click(cx);
+        wait_until(cx, "the file on disk", |_| disk() == "zero two one\n");
+        assert_eq!(unsaved(cx), 0);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

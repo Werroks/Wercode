@@ -391,3 +391,7 @@
 "View: Zen Mode" = "Ansicht: Zen-Modus"
 "Zen mode. {keys} brings everything back." = "Zen-Modus. {keys} holt alles zurück."
 "Zen mode. \"View: Zen Mode\" in the command palette brings everything back." = "Zen-Modus. „Ansicht: Zen-Modus“ in der Befehlspalette holt alles zurück."
+"No unsaved changes in {name}" = "Keine ungespeicherten Änderungen in {name}"
+"Save {name} ({keys})" = "{name} speichern ({keys})"
+"Save {name}" = "{name} speichern"
+"Save ({keys})" = "Speichern ({keys})"

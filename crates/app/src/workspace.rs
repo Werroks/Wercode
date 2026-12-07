@@ -1672,6 +1672,12 @@ impl Workspace {
     /// A second window for another project. It starts on the welcome screen,
     /// smaller than this one and over its middle, so both can be seen.
     fn new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_beside(None, window, cx);
+    }
+
+    /// A window of its own for `root` (or the welcome screen), placed like
+    /// [`Self::new_window`]'s. A middle click on a recent project opens it so.
+    fn open_beside(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.switcher_open = false;
         self.palette = None;
         cx.notify();
@@ -1679,7 +1685,7 @@ impl Workspace {
         // The new window saves where this one does (tests keep that off the real file).
         let state_path = self.state_path.clone();
         let bounds = Some(WindowBounds::Windowed(beside(window.bounds())));
-        cx.defer(move |cx| open_window(None, state, state_path, bounds, cx));
+        cx.defer(move |cx| open_window(root, state, state_path, bounds, cx));
     }
 
     /// The saved state with the list of recent projects, and the tabs of the
@@ -1845,6 +1851,7 @@ impl Workspace {
             .map(|(index, path)| {
                 let is_current = current.as_ref() == Some(&path);
                 let target = path.clone();
+                let beside = path.clone();
                 h_flex()
                     .id(("recent", index))
                     .test_support()
@@ -1856,6 +1863,12 @@ impl Workspace {
                     .hover(|s| s.bg(hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.switch_to(target.clone(), window, cx);
+                    }))
+                    // The middle button opens it in a new window, as a link in a browser tab.
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            this.open_beside(Some(beside.clone()), window, cx);
+                        }
                     }))
                     .child(div().flex_none().text_sm().child(folder_name(&path)))
                     .child(
@@ -2869,6 +2882,31 @@ mod tests {
         assert_eq!(f.workspace.read_with(cx, |w, _| (w.root(), w.switcher_open)), (Some(one.clone()), false));
         assert_eq!(state::load_from(&f.state_path).recent, vec![one, two]);
         // The shells are still running inside the folder, so this may not succeed.
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn a_middle_click_opens_a_recent_project_in_a_new_window(cx: &mut TestAppContext) {
+        use gpui_kit::MouseButton;
+        use gpui_kit::test::ClickOptions;
+        let f = open(cx, "middle");
+        let one = normalize(&f.dir.join("one"));
+        let two = normalize(&f.dir.join("two"));
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.switch_to(two.clone(), window, cx));
+        })
+        .unwrap();
+        cx.update_window(f.window, |_, window, cx| {
+            window.click("project-switcher", cx);
+            window.click_with_options(("recent", 1usize), ClickOptions::new().with_button(MouseButton::Middle), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        // This window stays where it was; the other one opened the project
+        // and put it at the top of the list.
+        assert_eq!(f.workspace.read_with(cx, |w, _| (w.root(), w.switcher_open)), (Some(two.clone()), false));
+        assert_eq!(state::load_from(&f.state_path).recent, vec![one, two]);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

@@ -32,6 +32,18 @@ pub fn new_line(reader: Option<KeyReader>) -> Vec<u8> {
     }
 }
 
+/// What a lone ESC byte (Escape, Ctrl+[) becomes. ESC also starts every
+/// escape sequence, and once the Windows console has been sent one whole key
+/// press (Shift+Enter is one, see [`new_line`]) it takes an ESC that ends a
+/// write for half of a sequence and holds it: the program never gets Escape
+/// and reads the next key as Alt+key. So under the Windows console
+/// (`win32_input`) Escape goes as a whole press too, as Windows Terminal
+/// sends it.
+pub fn escape(win32_input: bool) -> Vec<u8> {
+    // ESC [ key code ; scan code ; character ; down ; modifiers ; repeat _
+    if win32_input { b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".to_vec() } else { vec![0x1b] }
+}
+
 /// Returns the bytes to send for a key press, or `None` if the key means
 /// nothing to a terminal (a lone modifier, for example). Shift+Enter and
 /// Ctrl+Enter give the line feed here; the terminal asks [`new_line`] first
@@ -182,6 +194,12 @@ mod tests {
         // Whole key presses for the Windows console, down and up.
         assert_eq!(new_line(Some(KeyReader::Claude)), b"\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_");
         assert_eq!(new_line(Some(KeyReader::Console)), b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
+    }
+
+    #[test]
+    fn escape_is_a_whole_key_press_for_the_windows_console() {
+        assert_eq!(escape(false), [0x1b]);
+        assert_eq!(escape(true), b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_");
     }
 
     #[test]

@@ -581,7 +581,10 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
-        if let Some(bytes) = input::encode(ks, modes.app_cursor) {
+        if let Some(mut bytes) = input::encode(ks, modes.app_cursor) {
+            if bytes == [0x1b] {
+                bytes = input::escape(modes.win32_input);
+            }
             self.send(&bytes, cx);
             cx.stop_propagation();
         }

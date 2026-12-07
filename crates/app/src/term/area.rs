@@ -3118,6 +3118,34 @@ two
         assert_eq!(shown.matches("PS ").count(), 1, "nothing ran yet: {shown:?}");
     }
 
+    /// Escape still reaches the program after Shift+Enter. That sends the
+    /// console a whole key press, and from then on it holds a lone ESC byte
+    /// as the start of a sequence: PowerShell would never see Escape (which
+    /// throws away what is typed) and would take the next letter as Alt+letter.
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    async fn escape_reaches_the_program_after_shift_enter(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (window, area) = open(cx);
+        let pane = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        let screen = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.screen_text());
+        wait_until(cx, "the shell asking for the key presses of the console", |cx| {
+            pane.read_with(cx, |p, _| p.win32_input())
+        });
+        wait_until(cx, "the prompt", |cx| screen(cx).contains("PS "));
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-first", cx)).unwrap();
+        press(cx, window, &["shift-enter"]);
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-second", cx)).unwrap();
+        wait_until(cx, "a second line of the same command", |cx| screen(cx).contains(">> echo wercode-second"));
+        press(cx, window, &["escape"]);
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-esc", cx)).unwrap();
+        press(cx, window, &["enter"]);
+        // Typed once and printed once.
+        wait_until(cx, "the command typed after Escape", |cx| screen(cx).matches("wercode-esc").count() >= 2);
+        let shown = screen(cx);
+        assert!(!shown.contains("wercode-first") && !shown.contains("wercode-second"), "Escape threw away the first lines: {shown:?}");
+    }
+
     /// Cmd keys belong to the app, as in every Mac terminal: Cmd+V pastes
     /// and no Cmd key is typed into the shell.
     #[gpui_kit::test]

@@ -73,6 +73,38 @@ pub fn key_reader(_pid: u32) -> KeyReader {
     KeyReader::Console
 }
 
+/// Whether Windows PowerShell 5.1 itself reads the keys of the shell `pid`:
+/// it is the shell or was started from it, and runs no program of its own.
+/// Its PSReadLine reads Ctrl+letter through the keyboard layout when the
+/// press carries the control character, so Ctrl+C under a Russian layout
+/// typed "с".
+#[cfg(windows)]
+pub fn old_powershell_reads(pid: u32) -> bool {
+    reading_program(&snapshot(), pid).as_deref() == Some("powershell")
+}
+
+#[cfg(not(windows))]
+pub fn old_powershell_reads(_pid: u32) -> bool {
+    false
+}
+
+/// The program at the end of the chain started from `root` (`root` itself
+/// when it runs nothing), or `None` when several run side by side.
+fn reading_program(table: &[(u32, u32, String)], root: u32) -> Option<String> {
+    let found = descendants(table, root);
+    let parent_of = |pid: u32| table.iter().find(|(p, _, _)| *p == pid).map(|(_, parent, _)| *parent);
+    let leaves: Vec<&String> = found
+        .iter()
+        .filter(|(pid, _)| !found.iter().any(|(other, _)| parent_of(*other) == Some(*pid)))
+        .map(|(_, name)| name)
+        .collect();
+    match leaves.as_slice() {
+        [] => table.iter().find(|(pid, _, _)| *pid == root).map(|(_, _, file)| program_name(file)),
+        [one] => Some((*one).clone()),
+        _ => None,
+    }
+}
+
 /// Claude Code anywhere under the shell decides; it runs as `claude.exe`, or
 /// as `node` or `bun` with its script on the command line when installed
 /// with npm. Otherwise WSL decides, then the console.
@@ -137,12 +169,17 @@ fn descendants(table: &[(u32, u32, String)], root: u32) -> Vec<(u32, String)> {
             if *ppid == parent && !seen.contains(pid) {
                 seen.push(*pid);
                 parents.push(*pid);
-                let file = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
-                found.push((*pid, file.strip_suffix(".exe").unwrap_or(&file).to_string()));
+                found.push((*pid, program_name(program)));
             }
         }
     }
     found
+}
+
+/// A program's file name in lower case, without its folder and `.exe`.
+fn program_name(file: &str) -> String {
+    let file = file.rsplit(['/', '\\']).next().unwrap_or(file).to_lowercase();
+    file.strip_suffix(".exe").unwrap_or(&file).to_string()
 }
 
 /// The command line a process was started with, if the system tells.
@@ -192,6 +229,25 @@ mod tests {
     fn a_made_up_pid_has_no_children() {
         assert!(!has_children(u32::MAX - 7));
         assert_eq!(key_reader(u32::MAX - 7), KeyReader::Console);
+    }
+
+    #[test]
+    fn the_program_reading_keys_is_the_last_one_started() {
+        let table = [
+            (10, 1, "powershell.exe".to_string()),
+            (20, 1, "pwsh.exe".to_string()),
+            (21, 20, "powershell.exe".to_string()),
+            (30, 1, "powershell.exe".to_string()),
+            (31, 30, "PING.EXE".to_string()),
+            (40, 1, "cmd.exe".to_string()),
+            (41, 40, "a.exe".to_string()),
+            (42, 40, "b.exe".to_string()),
+        ];
+        assert_eq!(reading_program(&table, 10).as_deref(), Some("powershell"));
+        assert_eq!(reading_program(&table, 20).as_deref(), Some("powershell"));
+        assert_eq!(reading_program(&table, 30).as_deref(), Some("ping"));
+        assert_eq!(reading_program(&table, 40), None);
+        assert!(!old_powershell_reads(u32::MAX - 7));
     }
 
     #[test]

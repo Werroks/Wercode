@@ -44,6 +44,31 @@ pub fn escape(win32_input: bool) -> Vec<u8> {
     if win32_input { b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".to_vec() } else { vec![0x1b] }
 }
 
+/// Ctrl+letter as one whole key press carrying the Latin letter, for
+/// Windows PowerShell 5.1 at its prompt. Its PSReadLine reads a press that
+/// carries the control character (what the console makes of the bare byte,
+/// and what Windows Terminal sends) through the keyboard layout: Ctrl+C
+/// under a Russian layout typed "с" instead of throwing the line away. The
+/// letter it takes as it is. Stopping a running command does not depend on
+/// it: the console sees Ctrl and the key C.
+///
+/// Everything else keeps the control byte: Claude Code, for one, reads the
+/// character of a press and would get a plain letter.
+pub fn ctrl_letter(key: &str) -> Option<Vec<u8>> {
+    // Scan codes of A to Z (set 1), the same under every layout.
+    const SCAN: [u8; 26] =
+        [30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44];
+    let &[letter] = key.as_bytes() else { return None };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let vk = letter.to_ascii_uppercase();
+    let scan = SCAN[(vk - b'A') as usize];
+    let ch = vk.to_ascii_lowercase();
+    // ESC [ key code ; scan code ; character ; down ; modifiers ; repeat _
+    Some(format!("\x1b[{vk};{scan};{ch};1;8;1_\x1b[{vk};{scan};{ch};0;8;1_").into_bytes())
+}
+
 /// Returns the bytes to send for a key press, or `None` if the key means
 /// nothing to a terminal (a lone modifier, for example). Shift+Enter and
 /// Ctrl+Enter give the line feed here; the terminal asks [`new_line`] first
@@ -200,6 +225,13 @@ mod tests {
     fn escape_is_a_whole_key_press_for_the_windows_console() {
         assert_eq!(escape(false), [0x1b]);
         assert_eq!(escape(true), b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_");
+    }
+
+    #[test]
+    fn ctrl_letters_carry_the_letter_for_windows_powershell() {
+        assert_eq!(ctrl_letter("c").unwrap(), b"\x1b[67;46;99;1;8;1_\x1b[67;46;99;0;8;1_");
+        assert_eq!(ctrl_letter("r").unwrap(), b"\x1b[82;19;114;1;8;1_\x1b[82;19;114;0;8;1_");
+        assert!(ctrl_letter("1").is_none() && ctrl_letter("enter").is_none() && ctrl_letter("ф").is_none());
     }
 
     #[test]

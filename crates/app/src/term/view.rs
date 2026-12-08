@@ -581,6 +581,17 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        if modes.win32_input
+            && m.control
+            && !m.alt
+            && !m.shift
+            && let Some(bytes) = input::ctrl_letter(key)
+            && term.old_powershell_reads()
+        {
+            self.send(&bytes, cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(mut bytes) = input::encode(ks, modes.app_cursor) {
             if bytes == [0x1b] {
                 bytes = input::escape(modes.win32_input);

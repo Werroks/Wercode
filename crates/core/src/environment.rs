@@ -79,7 +79,22 @@ pub unsafe fn drop_leftovers() {
         // SAFETY: the caller promises that no other thread is running yet.
         unsafe { std::env::remove_var(name) };
     }
+    hear_ctrl_c();
 }
+
+/// Undoes an "ignore Ctrl+C" this process may have been started with. Every
+/// process inherits it, the shells in the terminals included, and a shell
+/// that has it never stops a running command on Ctrl+C. Git Bash, for one,
+/// starts programs so.
+#[cfg(windows)]
+pub fn hear_ctrl_c() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: with no handler this only changes the process's own flag.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
+}
+
+#[cfg(not(windows))]
+pub fn hear_ctrl_c() {}
 
 /// What the login shell prints around its `PATH`, so that whatever its
 /// startup files print as well can be told apart.

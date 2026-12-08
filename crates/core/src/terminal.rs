@@ -367,6 +367,12 @@ impl Terminal {
         self.pid.map_or(crate::process::KeyReader::Console, crate::process::key_reader)
     }
 
+    /// Whether Windows PowerShell 5.1 itself reads the keys
+    /// ([`crate::process::old_powershell_reads`]).
+    pub fn old_powershell_reads(&self) -> bool {
+        self.pid.is_some_and(crate::process::old_powershell_reads)
+    }
+
     /// The characters of one viewport row, one per column. The second half of
     /// a double-width character is `\0`.
     pub fn row_text(&self, row: usize) -> Vec<char> {

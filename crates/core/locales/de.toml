@@ -223,6 +223,7 @@
 "the update does not contain the wercode executable" = "das Update enthält das Programm wercode nicht"
 "the update does not contain Wercode.app" = "das Update enthält keine Wercode.app"
 "there are no updates for this platform" = "für diese Plattform gibt es keine Updates"
+"There is no gem called {gem}." = "Es gibt kein Gem namens {gem}."
 "There is nothing to commit." = "Es gibt nichts zu committen."
 "This cannot be renamed." = "Dies kann nicht umbenannt werden."
 "This file is larger than 20 MB and is not opened in the editor." = "Diese Datei ist größer als 20 MB und wird nicht im Editor geöffnet."
@@ -279,6 +280,8 @@
 "{n} warnings" = { one = "{n} Warnung", other = "{n} Warnungen" }
 "{n} weeks ago" = { one = "vor {n} Woche", other = "vor {n} Wochen" }
 "{n} years ago" = { one = "vor {n} Jahr", other = "vor {n} Jahren" }
+"{program} could not install {package}: {error}" = "{program} konnte {package} nicht installieren: {error}"
+"{program} could not start: {error}" = "{program} konnte nicht starten: {error}"
 "{results} in {files}" = "{results} in {files}"
 "{author}, {when} · {summary}" = "{author}, {when} · {summary}"
 "Copied" = "Kopiert"
@@ -395,3 +398,4 @@
 "Save {name} ({keys})" = "{name} speichern ({keys})"
 "Save {name}" = "{name} speichern"
 "Save ({keys})" = "Speichern ({keys})"
+"{server} needs {language}, which is not on this computer. Install {language}, then try again." = "{server} braucht {language}, das auf diesem Computer fehlt. Installieren Sie {language} und versuchen Sie es erneut."

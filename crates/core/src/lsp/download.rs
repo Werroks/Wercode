@@ -1,7 +1,9 @@
 //! Fetching language servers into Wercode's own folder, the way Zed does:
 //! a program from a project's GitHub releases, or npm packages run with a
 //! Node.js that Wercode fetches too. Nothing needs npm, rustup or a package
-//! manager on the computer.
+//! manager on the computer. The servers of Go and Ruby are the exception:
+//! they are of no use without Go or Ruby, so they are built with the Go or
+//! installed with the Ruby on the computer, still into Wercode's folder.
 //!
 //! Each server gets a folder of its own under [`servers_dir`], with a small
 //! file saying how to run it. A server is put together in a folder next to
@@ -35,6 +37,11 @@ pub enum Download {
     },
     /// Packages from npm. The program `bin` of `package` is the server.
     Npm { packages: &'static [&'static str], package: &'static str, bin: &'static str },
+    /// A Go module built with `go install` by the Go on this computer.
+    Go { module: &'static str, binary: &'static str },
+    /// A Ruby gem installed by the Ruby on this computer; its program
+    /// `binary` is the server.
+    Gem { gem: &'static str, binary: &'static str },
 }
 
 /// How a release names the file for this computer.
@@ -61,6 +68,9 @@ pub struct Installed {
     /// When a newer version was last looked for, in seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<u64>,
+    /// Added to the server's environment: where a gem finds the gems it needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
 }
 
 /// The file in a server's folder that says how to run it.
@@ -113,7 +123,28 @@ pub fn install_into(dir: &Path, name: &str, download: &Download) -> Result<Insta
             };
             place(dir, name, |into| from_npm(&node, packages, package, bin, into))
         }
+        Download::Go { module, binary } => {
+            let go = needed(name, "go", "Go")?;
+            let version = latest_module(module)?;
+            place(dir, name, |into| from_go(&go, module, &version, binary, into))
+        }
+        Download::Gem { gem, binary } => {
+            let ruby = needed(name, "ruby", "Ruby")?;
+            let version = latest_gem(gem)?;
+            place(dir, name, |into| from_gem(&ruby, gem, &version, binary, into))
+        }
     }
+}
+
+/// The program `program` of the language `language` that a server needs,
+/// found where the servers themselves are looked for.
+fn needed(server: &str, program: &str, language: &str) -> Result<PathBuf, String> {
+    super::specs::find_program(program).ok_or_else(|| {
+        tf("{server} needs {language}, which is not on this computer. Install {language}, then try again.", &[
+            ("server", &server),
+            ("language", &language),
+        ])
+    })
 }
 
 fn make_dir(dir: &Path) -> Result<(), String> {
@@ -185,6 +216,7 @@ fn place(dir: &Path, name: &str, fill: impl FnOnce(&Path) -> Result<Installed, S
         args: built.args.iter().map(|arg| moved(arg)).collect(),
         version: built.version,
         checked: Some(now),
+        env: built.env.iter().map(|(name, value)| (name.clone(), moved(value))).collect(),
     };
     write_mark(dir, name, &installed)?;
     Ok(installed)
@@ -318,7 +350,127 @@ fn latest_version(download: &Download) -> Result<String, String> {
             }
             Ok(versions.join(" "))
         }
+        Download::Go { module, .. } => latest_module(module),
+        Download::Gem { gem, .. } => latest_gem(gem),
     }
+}
+
+/// How the Go module proxy spells a module path: a capital letter is `!`
+/// and the letter in lower case.
+fn module_escape(module: &str) -> String {
+    let mut escaped = String::with_capacity(module.len());
+    for c in module.chars() {
+        if c.is_ascii_uppercase() {
+            escaped.push('!');
+            escaped.push(c.to_ascii_lowercase());
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
+/// The newest version of a Go module (`v0.20.0`), as the module proxy says.
+fn latest_module(module: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Latest {
+        #[serde(rename = "Version")]
+        version: String,
+    }
+    let url = format!("https://proxy.golang.org/{}/@latest", module_escape(module));
+    let latest: Latest = serde_json::from_slice(&get(&url)?).map_err(|e| e.to_string())?;
+    Ok(latest.version)
+}
+
+/// The newest version of a Ruby gem (`0.23.11`), as rubygems.org says.
+fn latest_gem(gem: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Latest {
+        version: String,
+    }
+    let url = format!("https://rubygems.org/api/v1/versions/{gem}/latest.json");
+    let latest: Latest = serde_json::from_slice(&get(&url)?).map_err(|e| e.to_string())?;
+    match latest.version.as_str() {
+        "unknown" | "" => Err(tf("There is no gem called {gem}.", &[("gem", &gem)])),
+        _ => Ok(latest.version),
+    }
+}
+
+/// The last lines a program wrote when it failed, in one line.
+fn last_said(out: &std::process::Output) -> String {
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let last: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).rev().take(3).collect();
+    last.into_iter().rev().collect::<Vec<_>>().join(" ")
+}
+
+/// Runs a program that installs something and says why when it fails.
+fn run_install(command: &mut Command, tool: &str, what: &str) -> Result<(), String> {
+    command.stdin(Stdio::null());
+    if let Some(search) = super::specs::server_path() {
+        command.env("PATH", search);
+    }
+    hide(command);
+    let out = command.output().map_err(|e| tf("{program} could not start: {error}", &[("program", &tool), ("error", &e)]))?;
+    if !out.status.success() {
+        return Err(tf("{program} could not install {package}: {error}", &[
+            ("program", &tool),
+            ("package", &what),
+            ("error", &last_said(&out)),
+        ]));
+    }
+    Ok(())
+}
+
+/// Builds a Go module's program into `into` with `go install`. A Go older
+/// than the module needs fetches the newer one by itself (`GOTOOLCHAIN`).
+fn from_go(go: &Path, module: &str, version: &str, binary: &str, into: &Path) -> Result<Installed, String> {
+    let mut command = Command::new(go);
+    command.arg("install").arg(format!("{module}@{version}")).current_dir(into).env("GOBIN", into);
+    // Outside any project, and not told by the user's environment to work offline or vendored.
+    command.env_remove("GOFLAGS").env("GO111MODULE", "on");
+    run_install(&mut command, "go", module)?;
+    let program = into.join(program_name(binary));
+    if !program.is_file() {
+        return Err(tf("{file} has no {program} in it.", &[("file", &module), ("program", &binary)]));
+    }
+    Ok(Installed { program, version: Some(version.to_string()), ..Installed::default() })
+}
+
+/// The environment that has Ruby look for gems in `home` first, then where
+/// it always looks: a `GEM_PATH` that ends with the separator keeps the
+/// usual folders after it.
+fn gem_env(home: &Path) -> Vec<(String, String)> {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let home = home.to_string_lossy().into_owned();
+    vec![("GEM_HOME".into(), home.clone()), ("GEM_PATH".into(), format!("{home}{separator}"))]
+}
+
+/// Installs a gem and the gems it needs into `into` with `gem install`, and
+/// runs its program with that Ruby: `ruby <into>/bin/<binary>`, the way
+/// it runs on every system (on Windows the program is a script with a
+/// `.bat` beside it).
+fn from_gem(ruby: &Path, gem: &str, version: &str, binary: &str, into: &Path) -> Result<Installed, String> {
+    let bin = into.join("bin");
+    let mut command = Command::new(ruby);
+    command
+        .args(["-S", "gem", "install", gem, "--version", version, "--no-document", "--install-dir"])
+        .arg(into)
+        .arg("--bindir")
+        .arg(&bin)
+        .current_dir(into)
+        .envs(gem_env(into));
+    run_install(&mut command, "gem", gem)?;
+    let script = bin.join(binary);
+    if !script.is_file() {
+        return Err(tf("{file} has no {program} in it.", &[("file", &gem), ("program", &binary)]));
+    }
+    Ok(Installed {
+        program: ruby.to_path_buf(),
+        args: vec![script.to_string_lossy().into_owned()],
+        version: Some(version.to_string()),
+        checked: None,
+        env: gem_env(into),
+    })
 }
 
 /// Downloads a file over HTTPS.
@@ -519,7 +671,7 @@ fn from_nodejs(into: &Path) -> Result<Installed, String> {
     if !program.is_file() || !npm.is_file() {
         return Err(tf("{file} has no {program} in it.", &[("file", &name), ("program", &"node")]));
     }
-    Ok(Installed { program, args: vec![npm.to_string_lossy().into_owned()], version: Some(version), checked: None })
+    Ok(Installed { program, args: vec![npm.to_string_lossy().into_owned()], version: Some(version), ..Installed::default() })
 }
 
 /// Where a package's `package.json` says its program `bin` is.
@@ -580,7 +732,7 @@ fn from_npm(node: &Installed, packages: &[&str], package: &str, bin: &str, into:
         program: node.program.clone(),
         args: vec![script.to_string_lossy().into_owned()],
         version: Some(versions.join(" ")),
-        checked: None,
+        ..Installed::default()
     })
 }
 
@@ -618,7 +770,8 @@ mod tests {
                 program: into.join("bin").join("tool"),
                 args: vec![into.join("main.js").to_string_lossy().into_owned(), "--stdio".into()],
                 version: Some("1.0".into()),
-                checked: None,
+                env: gem_env(into),
+                ..Installed::default()
             })
         })
         .unwrap();
@@ -627,6 +780,8 @@ mod tests {
         assert!(version.file_name().unwrap().to_string_lossy().starts_with("1.0-"));
         assert_eq!(installed.program, version.join("bin").join("tool"));
         assert_eq!(installed.args, [version.join("main.js").to_string_lossy().into_owned(), "--stdio".into()]);
+        // Paths in the environment move with the folder too.
+        assert_eq!(installed.env, gem_env(&version));
         assert_eq!(installed.version.as_deref(), Some("1.0"));
         assert!(installed.checked.is_some());
         assert_eq!(installed_in(&dir, "tool"), Some(installed));
@@ -646,7 +801,7 @@ mod tests {
                     program: node.to_path_buf(),
                     args: vec![into.join("server").to_string_lossy().into_owned()],
                     version: Some(version.into()),
-                    checked: None,
+                    ..Installed::default()
                 },
                 None => Installed { program: into.join("server"), version: Some(version.into()), ..Installed::default() },
             })
@@ -803,6 +958,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn go_modules_and_gems_are_spelled_the_way_their_registries_want() {
+        assert_eq!(module_escape("golang.org/x/tools/gopls"), "golang.org/x/tools/gopls");
+        assert_eq!(module_escape("github.com/BurntSushi/toml"), "github.com/!burnt!sushi/toml");
+        // Ruby looks in the gem's own folder first, then where it always looks.
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let env = gem_env(Path::new("gems"));
+        assert_eq!(env, [("GEM_HOME".to_string(), "gems".to_string()), ("GEM_PATH".to_string(), format!("gems{separator}"))]);
+        let specs = crate::lsp::builtin();
+        let download = |name: &str| specs.iter().find(|spec| spec.name == name).and_then(|spec| spec.download.clone());
+        assert!(matches!(download("gopls"), Some(Download::Go { binary: "gopls", .. })));
+        assert!(matches!(download("ruby-lsp"), Some(Download::Gem { gem: "ruby-lsp", .. })));
+    }
+
+    /// gopls and ruby-lsp, built and installed with the Go and the Ruby on
+    /// the computer (each skipped when that is missing):
+    /// `cargo test -p wercode-core -- --ignored toolchain`.
+    #[test]
+    #[ignore]
+    fn real_toolchain_installs() {
+        let dir = temp("toolchains");
+        for spec in crate::lsp::builtin() {
+            let Some(download @ (Download::Go { .. } | Download::Gem { .. })) = &spec.download else { continue };
+            let tool = if matches!(download, Download::Go { .. }) { "go" } else { "ruby" };
+            if crate::lsp::specs::find_program(tool).is_none() {
+                println!("{}: no {tool} here, skipped", spec.name);
+                continue;
+            }
+            let installed = install_into(&dir, &spec.name, download).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+            let mut run = Command::new(&installed.program);
+            run.args(&installed.args).arg("--version").envs(installed.env.iter().map(|(k, v)| (k, v)));
+            if let Some(search) = crate::lsp::specs::server_path() {
+                run.env("PATH", search);
+            }
+            let out = run.output().unwrap();
+            println!("{} -> {:?}: {}", spec.name, installed, String::from_utf8_lossy(&out.stdout).trim());
+            assert!(out.status.success(), "{}: {}", spec.name, String::from_utf8_lossy(&out.stderr));
+            assert_eq!(installed_in(&dir, &spec.name), Some(installed.clone()));
+            let later = installed.checked.unwrap() + CHECK_EVERY;
+            let again = update_with(&dir, &spec.name, later, || latest_version(download), || panic!("{} fetched again", spec.name));
+            assert_eq!(again, Ok(false), "{}", spec.name);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fetches real servers from the internet: `cargo test -p wercode-core -- --ignored downloads`.

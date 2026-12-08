@@ -555,6 +555,8 @@ impl TerminalArea {
             tabs,
             dock_ratio: (self.dock_ratio != DOCK_RATIO).then_some(self.dock_ratio),
             terminal_hidden: self.terminal_hidden,
+            // The project's marks are added by the window, which keeps them.
+            bookmarks: Default::default(),
         }
     }
 
@@ -1080,7 +1082,6 @@ impl TerminalArea {
     }
 
     /// The editor tab of a file, if it is open.
-    #[cfg(test)]
     pub fn editor_for(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
         self.tabs.iter().flat_map(|t| t.editors()).find(|e| e.read(cx).path() == path).cloned()
     }
@@ -2846,6 +2847,7 @@ two
         let saved = Layout {
             dock_ratio: None,
             terminal_hidden: false,
+            bookmarks: Default::default(),
             tabs: vec![
                 TabLayout::File { path: dir.join("gone.txt"), beside: None },
                 TabLayout::Terminals { panes: *crowded, name: None },

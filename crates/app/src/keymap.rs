@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{GoToDefinition, ShowCompletions, ToggleCodeActions};
 use gpui_kit::*;
 
+use crate::bookmarks::{GoToBookmark, NextBookmark, PreviousBookmark, ToggleBookmark};
 use crate::editor::{RenameSymbol, Save, SplitEditorDown, SplitEditorRight};
 use crate::symbols::{GoToProjectSymbol, GoToSymbol};
 use crate::lsp::RestartLanguageServers;
@@ -103,6 +104,11 @@ pub fn shortcuts() -> Vec<Shortcut> {
         // R as in Sublime; Ctrl+Shift+O opens a folder here.
         shortcut!("editor.go_to_symbol", "EditorView", GoToSymbol, ["ctrl-r"], t("Go to Symbol in File\u{2026}")),
         shortcut!("workspace.go_to_project_symbol", "Workspace", GoToProjectSymbol, [], t("Go to Symbol in Project\u{2026}")),
+        // Ctrl+F2 marks a line as in Sublime Text; F2 itself renames here.
+        shortcut!("editor.toggle_bookmark", "EditorView", ToggleBookmark, ["ctrl-f2"], t("Bookmarks: Mark or Unmark the Line")),
+        shortcut!("editor.next_bookmark", "EditorView", NextBookmark, ["alt-pagedown"], t("Bookmarks: Next in the File")),
+        shortcut!("editor.previous_bookmark", "EditorView", PreviousBookmark, ["alt-pageup"], t("Bookmarks: Previous in the File")),
+        shortcut!("workspace.go_to_bookmark", "Workspace", GoToBookmark, [], t("Bookmarks: Go to Bookmark\u{2026}")),
     ]
 }
 

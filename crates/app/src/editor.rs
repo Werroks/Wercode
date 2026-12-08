@@ -1,6 +1,6 @@
 //! A file open for editing in a tab next to the terminals.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,18 +13,26 @@ use gpui_kit::base::input::{
     InlayHintProvider, Rope, RopeExt as _,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::input::{
+    LineDecoration, LineDecorationCollection, LineDecorationProvider, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane, TextDecoration, TextDecorationCollection,
+};
 use gpui_kit::component::input::{
     Editor, EditorState, GutterDecoration, GutterDecorationCollection, Input, InputEvent, InputState, Position,
     SelectAll,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use wercode_core::document::{self, Document, Format, LoadError};
+use wercode_core::changes::{self as merge, Keep, Region};
 use wercode_core::git;
 use wercode_core::i18n::{t, tf};
 use wercode_core::linediff::{self, Kind};
 use wercode_core::lsp::{Action as ServerAction, Edit, Hint, Problem, Servers, Severity, Symbol, Value, path_from_uri, uri_from_path};
 
+use crate::bookmarks::{self, NextBookmark, PreviousBookmark, ToggleBookmark};
 use crate::lsp::CheckerEvent;
 use crate::theme::AppState;
 
@@ -413,6 +421,26 @@ pub struct EditorView {
     symbols: Vec<Symbol>,
     /// The notes the servers want shown in the code, as last shown.
     hints: Rc<RefCell<Vec<Hint>>>,
+    /// One range per bookmark, over its line: the editor moves it with the
+    /// text, and deletes it with its line.
+    bookmark_anchors: TextDecorationCollection,
+    /// The lines marked now, 0-based, in order: what the gutter shows.
+    bookmark_rows: Rc<RefCell<Vec<usize>>>,
+    /// The marks on the scrollbar.
+    bookmark_ruler: OverviewRulerDecorationCollection,
+    _bookmark_lines: LineDecorationCollection,
+    /// The merge conflicts in the text, as its lines, while it has markers.
+    conflicts: Rc<RefCell<Vec<Region>>>,
+    /// Where the editor's box was last drawn, in the window: the buttons
+    /// of the conflicts are placed from there.
+    conflict_origin: Rc<Cell<Point<Pixels>>>,
+    /// Reads the conflicts again once typing pauses.
+    conflicts_task: Option<Task<()>>,
+    _conflict_lines: LineDecorationCollection,
+    /// The picture of the file beside it is shown (`minimap` in the settings).
+    minimap_shown: bool,
+    /// A drag in that picture, between frames.
+    minimap_drag: Rc<Cell<Option<crate::minimap::Drag>>>,
     /// Whether the notes were wanted when the settings last changed.
     hints_wanted: bool,
     _settings: Option<Subscription>,
@@ -451,12 +479,26 @@ impl EditorView {
         let language = document::language(&path);
         let state = cx.new(|cx| EditorState::new(window, cx).language(language));
         let marks = state.update(cx, |state, cx| state.create_gutter_decorations_collection(Vec::new(), cx));
+        let bookmark_rows: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let conflicts: Rc<RefCell<Vec<Region>>> = Rc::default();
+        let conflict_lines = state.update(cx, |state, cx| {
+            state.create_line_decorations_collection(Rc::new(ConflictLines { conflicts: conflicts.clone() }), cx)
+        });
+        let (bookmark_anchors, bookmark_ruler, bookmark_lines) = state.update(cx, |state, cx| {
+            let provider = Rc::new(BookmarkLines { rows: bookmark_rows.clone() });
+            (
+                state.create_decorations_collection(Vec::new(), cx),
+                state.create_overview_ruler_decorations_collection(Vec::new(), cx),
+                state.create_line_decorations_collection(provider, cx),
+            )
+        });
         let subscription = cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if !matches!(event, InputEvent::Change) || !this.loaded {
                 return;
             }
             this.text_changed(cx);
             this.mark_later(cx);
+            this.conflicts_later(cx);
             if !this.dirty {
                 this.dirty = true;
                 cx.emit(EditorEvent::Changed);
@@ -488,6 +530,11 @@ impl EditorView {
         let hints_wanted = cx.try_global::<AppState>().is_none_or(|state| state.settings.inlay_hints);
         let settings = cx.has_global::<AppState>().then(|| {
             cx.observe_global::<AppState>(|this: &mut Self, cx| {
+                let minimap = cx.global::<AppState>().settings.minimap;
+                if minimap != this.minimap_shown {
+                    this.minimap_shown = minimap;
+                    cx.notify();
+                }
                 let wanted = cx.global::<AppState>().settings.inlay_hints;
                 if wanted != this.hints_wanted {
                     this.hints_wanted = wanted;
@@ -539,6 +586,16 @@ impl EditorView {
             hints,
             hints_wanted,
             _settings: settings,
+            bookmark_anchors,
+            bookmark_rows,
+            bookmark_ruler,
+            _bookmark_lines: bookmark_lines,
+            conflicts,
+            conflict_origin: Rc::default(),
+            conflicts_task: None,
+            _conflict_lines: conflict_lines,
+            minimap_shown: cx.try_global::<AppState>().is_some_and(|state| state.settings.minimap),
+            minimap_drag: Rc::default(),
             outline_task: None,
             renaming: None,
             _cursor: cursor,
@@ -555,6 +612,11 @@ impl EditorView {
         &self.path
     }
 
+    /// The text as it is in the editor, saved or not.
+    pub fn value(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
+    }
+
     /// The file was renamed or moved; this tab now belongs to its new path.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if let Some(servers) = self.servers.as_ref().filter(|_| self.opened) {
@@ -564,6 +626,7 @@ impl EditorView {
         if let Some(servers) = &self.servers {
             connect(&self.state, servers, &path, cx.weak_entity(), self.hints.clone(), cx);
         }
+        bookmarks::moved(&self.path, &path, cx);
         self.path = path;
         self.show_problems(cx);
         cx.emit(EditorEvent::Changed);
@@ -587,6 +650,159 @@ impl EditorView {
             });
         } else {
             self.pending_position = Some(position);
+        }
+    }
+
+    /// Reads the merge conflicts of the text once typing pauses: the
+    /// markers of one may be half typed meanwhile.
+    fn conflicts_later(&mut self, cx: &mut Context<Self>) {
+        self.conflicts_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            let _ = this.update(cx, |this, cx| this.refresh_conflicts(cx));
+        }));
+    }
+
+    fn refresh_conflicts(&mut self, cx: &mut Context<Self>) {
+        let found = merge::conflicts_in(&self.state.read(cx).value());
+        if *self.conflicts.borrow() != found {
+            *self.conflicts.borrow_mut() = found;
+            cx.notify();
+        }
+    }
+
+    /// Keeps one side of conflict `ix`, or both, as one edit that undo takes back.
+    pub fn resolve_conflict(&mut self, ix: usize, keep: Keep, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.state.read(cx).value().to_string();
+        let Some(region) = merge::conflicts_in(&text).into_iter().nth(ix) else { return self.refresh_conflicts(cx) };
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let kept: String = match keep {
+            Keep::Ours => lines[region.ours.clone()].concat(),
+            Keep::Theirs => lines[region.theirs.clone()].concat(),
+            Keep::Both => lines[region.ours.clone()].concat() + &lines[region.theirs.clone()].concat(),
+        };
+        // The last marker may end the file without a line break.
+        let rope = self.state.read(cx).text().clone();
+        let end = if region.whole.end < rope.lines_len() {
+            (region.whole.end as u32, 0)
+        } else {
+            let position = rope.offset_to_position(rope.len());
+            (position.line, position.character)
+        };
+        self.apply(vec![Edit { start: (region.whole.start as u32, 0), end, text: kept }], window, cx);
+        self.refresh_conflicts(cx);
+    }
+
+    /// Above each conflict on screen, the buttons that keep one side of it.
+    fn render_conflict_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let conflicts = self.conflicts.borrow();
+        if conflicts.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state.read(cx);
+        let origin = self.conflict_origin.get();
+        let bottom = state.input_bounds().bottom();
+        // The box is measured as it is drawn; once it moves, the buttons
+        // are placed again in the next frame.
+        let measure = {
+            let origin = self.conflict_origin.clone();
+            canvas(
+                move |bounds, window, _| {
+                    if origin.get() != bounds.origin {
+                        origin.set(bounds.origin);
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
+        let mut shown = vec![measure.into_any_element()];
+        for (ix, region) in conflicts.iter().enumerate() {
+            // Only a line on screen has bounds.
+            let Some(row) = state.row_bounds(region.whole.start) else { continue };
+            if row.origin.y < origin.y || row.bottom() > bottom {
+                continue;
+            }
+            let (y, line_height) = (row.origin.y - origin.y, row.size.height);
+            let button = |id: &'static str, label: &'static str, keep: Keep| {
+                Button::new(SharedString::from(format!("{id}-{ix}"))).xsmall().ghost().label(label).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.resolve_conflict(ix, keep, window, cx);
+                }))
+            };
+            shown.push(
+                h_flex()
+                    .id(("conflict-buttons", ix))
+                    .absolute()
+                    .top(y)
+                    .right(px(24.))
+                    .h(line_height)
+                    .gap_1()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(cx.theme().background)
+                    .child(button("conflict-ours", t("Accept Current"), Keep::Ours))
+                    .child(button("conflict-theirs", t("Accept Incoming"), Keep::Theirs))
+                    .child(button("conflict-both", t("Accept Both"), Keep::Both))
+                    .into_any_element(),
+            );
+        }
+        shown
+    }
+
+    /// Marks these lines (0-based), and only these.
+    fn place_bookmarks(&mut self, lines: &[u32], cx: &mut Context<Self>) {
+        let text = self.state.read(cx).text().clone();
+        let anchors = lines.iter().filter_map(|&line| line_range(&text, line as usize)).map(|range| {
+            TextDecoration::new(range, HighlightStyle::default())
+        });
+        self.bookmark_anchors.set(anchors.collect(), cx);
+        self.sync_bookmarks(cx);
+    }
+
+    /// Reads where the marks are now that the text may have changed, and
+    /// shows them there.
+    fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
+        let text = self.state.read(cx).text().clone();
+        let mut rows: Vec<usize> =
+            self.bookmark_anchors.get_ranges(cx).into_iter().map(|range| text.offset_to_point(range.start).row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        if *self.bookmark_rows.borrow() == rows {
+            return;
+        }
+        let accent = cx.theme().blue;
+        let ruler = rows.iter().filter_map(|&row| line_range(&text, row)).map(|range| {
+            OverviewRulerDecoration::new(range).with_lane(OverviewRulerLane::Center).with_color(accent)
+        });
+        self.bookmark_ruler.set(ruler.collect(), cx);
+        *self.bookmark_rows.borrow_mut() = rows.clone();
+        bookmarks::set(&self.path, rows.into_iter().map(|row| row as u32).collect(), cx);
+        cx.notify();
+    }
+
+    /// Marks the line of the cursor, or takes its mark away.
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.problem.is_some() || self.picture_kind.is_some() {
+            return;
+        }
+        let line = self.state.read(cx).cursor_position().line;
+        let mut lines: Vec<u32> = self.bookmark_rows.borrow().iter().map(|&row| row as u32).collect();
+        match lines.iter().position(|&marked| marked == line) {
+            Some(at) => drop(lines.remove(at)),
+            None => lines.push(line),
+        }
+        self.place_bookmarks(&lines, cx);
+    }
+
+    /// Moves the cursor to the next marked line, or the one before.
+    pub fn go_to_bookmark(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.state.read(cx).cursor_position().line;
+        let marked: Vec<u32> = self.bookmark_rows.borrow().iter().map(|&row| row as u32).collect();
+        if let Some(next) = bookmarks::next_after(&marked, line, back) {
+            self.go_to(next + 1, Some(1), window, cx);
         }
     }
 
@@ -623,6 +839,12 @@ impl EditorView {
         match result {
             Ok(doc) => {
                 let first = !self.loaded;
+                // A file read again keeps its marks on the same lines.
+                let marked: Vec<u32> = if first {
+                    bookmarks::of(&self.path, cx)
+                } else {
+                    self.bookmark_rows.borrow().iter().map(|&row| row as u32).collect()
+                };
                 self.format = doc.format;
                 self.modified = doc.modified;
                 self.problem = None;
@@ -650,6 +872,8 @@ impl EditorView {
                     }
                 });
                 self.loaded = true;
+                self.place_bookmarks(&marked, cx);
+                self.refresh_conflicts(cx);
                 self.read_committed(cx);
                 if let Some(servers) = &self.servers {
                     // The editor's own copy: its lines are what the servers count in.
@@ -811,6 +1035,12 @@ impl EditorView {
         if !self.loaded || self.problem.is_some() {
             return;
         }
+        // The buttons of the conflicts follow the text as it scrolls.
+        if !self.conflicts.borrow().is_empty() {
+            cx.notify();
+        }
+        // The editor tells of every edit here too: the marks may have moved.
+        self.sync_bookmarks(cx);
         let line = self.state.read(cx).cursor_position().line;
         if self.blamed.as_ref().is_some_and(|(known, _)| *known == line) {
             return;
@@ -1185,6 +1415,73 @@ fn symbol_chain(symbols: &[Symbol], line: u32) -> Vec<&Symbol> {
     chain
 }
 
+/// The bytes of a line with its line break, for a mark on it to stand on;
+/// `None` for an empty last line, which has none.
+fn line_range(text: &Rope, line: usize) -> Option<std::ops::Range<usize>> {
+    if line >= text.lines_len() {
+        return None;
+    }
+    let start = text.line_start_offset(line);
+    let end = if line + 1 < text.lines_len() { text.line_start_offset(line + 1) } else { text.len() };
+    (start < end).then_some(start..end)
+}
+
+/// The two sides of each merge conflict, in the colours of what they are:
+/// the side of this branch, and the change coming in; their markers darker.
+struct ConflictLines {
+    conflicts: Rc<RefCell<Vec<Region>>>,
+}
+
+impl LineDecorationProvider for ConflictLines {
+    fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let theme = cx.theme();
+        let (ours, theirs) = (theme.green, theme.blue);
+        let mut found = Vec::new();
+        for region in self.conflicts.borrow().iter() {
+            if region.whole.end <= rows.start || region.whole.start >= rows.end {
+                continue;
+            }
+            for row in region.whole.clone().filter(|row| rows.contains(row)) {
+                let color = if region.ours.contains(&row) {
+                    ours.opacity(0.12)
+                } else if region.theirs.contains(&row) {
+                    theirs.opacity(0.12)
+                } else if row == region.whole.start {
+                    ours.opacity(0.28)
+                } else if row + 1 == region.whole.end {
+                    theirs.opacity(0.28)
+                } else {
+                    theme.muted.opacity(0.5)
+                };
+                found.push(LineDecoration::new(row).with_background(color));
+            }
+        }
+        found
+    }
+}
+
+/// The bookmark next to the number of each marked line.
+struct BookmarkLines {
+    rows: Rc<RefCell<Vec<usize>>>,
+}
+
+impl LineDecorationProvider for BookmarkLines {
+    fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let color = cx.theme().blue;
+        let icon = IconName::Bookmark.path();
+        self.rows
+            .borrow()
+            .iter()
+            .filter(|&&row| rows.contains(&row))
+            .map(|&row| LineDecoration::new(row).with_gutter_icon(icon.clone(), color))
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        !self.rows.borrow().is_empty()
+    }
+}
+
 /// How GPUI reads a picture file, for the files a tab shows as pictures.
 fn picture_format(path: &Path) -> Option<ImageFormat> {
     Some(match document::picture_kind(path)? {
@@ -1231,6 +1528,7 @@ fn diagnostic(problem: &Problem) -> Diagnostic {
 
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let conflict_buttons = self.render_conflict_buttons(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let body = match &self.problem {
@@ -1266,10 +1564,20 @@ impl Render for EditorView {
                         .map(|picture| img(picture).max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown)),
                 )
                 .into_any_element(),
-            None => div()
-                .relative()
+            None => h_flex()
                 .size_full()
-                .child(Editor::new(&self.state).bordered(false).h(relative(1.)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(Editor::new(&self.state).bordered(false).h(relative(1.)))
+                        .children(conflict_buttons),
+                )
+                .when(self.minimap_shown, |row| {
+                    row.child(crate::minimap::minimap(&self.state, self.bookmark_rows.clone(), self.minimap_drag.clone()))
+                })
                 .into_any_element(),
         };
         v_flex()
@@ -1279,6 +1587,9 @@ impl Render for EditorView {
             .bg(theme.background)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(|_, _| {}, window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.start_rename(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(cx.listener(|this, _: &NextBookmark, window, cx| this.go_to_bookmark(false, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousBookmark, window, cx| this.go_to_bookmark(true, window, cx)))
             .children(self.render_crumbs(cx))
             .children(self.render_rename(cx))
             .children(self.render_bar(cx))
@@ -1300,6 +1611,21 @@ impl EditorView {
     pub fn crumbs(&self, cx: &App) -> Vec<String> {
         let line = self.state.read(cx).cursor_position().line;
         symbol_chain(&self.symbols, line).iter().map(|symbol| symbol.name.clone()).collect()
+    }
+
+    /// The line of the cursor, 0-based.
+    pub fn cursor_line(&self, cx: &App) -> u32 {
+        self.state.read(cx).cursor_position().line
+    }
+
+    /// Where the conflicts start, 0-based lines.
+    pub fn conflict_starts(&self) -> Vec<usize> {
+        self.conflicts.borrow().iter().map(|region| region.whole.start).collect()
+    }
+
+    /// The marked lines, 0-based.
+    pub fn bookmarked(&self) -> Vec<usize> {
+        self.bookmark_rows.borrow().clone()
     }
 
     pub fn hint_labels(&self) -> Vec<String> {

@@ -50,7 +50,8 @@ struct Row {
 
 pub struct SymbolPicker {
     state: Entity<CommandState>,
-    servers: Servers,
+    /// The language servers; `None` lists the bookmarks instead.
+    servers: Option<Servers>,
     root: PathBuf,
     /// The file whose things are listed; `None` searches the project.
     file: Option<PathBuf>,
@@ -93,9 +94,13 @@ fn fits(name: &str, query: &str) -> bool {
     query.to_lowercase().chars().filter(|c| !c.is_whitespace()).all(|wanted| letters.any(|c| c == wanted))
 }
 
+/// The kind of a row that is a bookmark: no `SymbolKind` is 0.
+const BOOKMARK: u32 = 0;
+
 /// The picture for a kind of thing, by the protocol's `SymbolKind`.
 fn icon(kind: u32) -> Lucide {
     match kind {
+        BOOKMARK => Lucide::Bookmark,
         6 | 9 | 12 | 24 => Lucide::SquareFunction,
         5 | 10 | 11 | 23 | 26 => Lucide::Box,
         2..=4 => Lucide::Package,
@@ -109,8 +114,16 @@ impl SymbolPicker {
     pub fn new(servers: Servers, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
-        let mut this =
-            Self { state, servers, root, file: file.clone(), rows: Vec::new(), shown: Vec::new(), loading: true, task: None };
+        let mut this = Self {
+            state,
+            servers: Some(servers),
+            root,
+            file: file.clone(),
+            rows: Vec::new(),
+            shown: Vec::new(),
+            loading: true,
+            task: None,
+        };
         match file {
             Some(file) => this.list_file(file, cx),
             None => this.search(String::new(), cx),
@@ -118,9 +131,22 @@ impl SymbolPicker {
         this
     }
 
+    /// The marked lines of the project: their file, 0-based line and what it says.
+    pub fn bookmarks(root: PathBuf, marks: Vec<(PathBuf, u32, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        let rows: Vec<Row> = marks
+            .into_iter()
+            .map(|(path, line, said)| Row { name: said, detail: None, kind: BOOKMARK, path, at: (line, 0), depth: 0 })
+            .collect();
+        let shown = (0..rows.len()).collect();
+        Self { state, servers: None, root, file: None, rows, shown, loading: false, task: None }
+    }
+
     fn list_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let Some(servers) = &self.servers else { return };
         let (sender, answer) = oneshot::channel();
-        self.servers.symbols(&file, move |found| {
+        servers.symbols(&file, move |found| {
             let _ = sender.send(found);
         });
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -139,7 +165,8 @@ impl SymbolPicker {
 
     /// Asks the servers of the project for things whose names fit `query`.
     fn search(&mut self, query: String, cx: &mut Context<Self>) {
-        let (servers, root) = (self.servers.clone(), self.root.clone());
+        let Some(servers) = self.servers.clone() else { return };
+        let root = self.root.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_PAUSE).await;
             let (sender, answer) = oneshot::channel();
@@ -166,11 +193,13 @@ impl SymbolPicker {
     }
 
     fn filter(&mut self, query: &str) {
-        self.shown = self.rows.iter().enumerate().filter(|(_, row)| fits(&row.name, query)).map(|(i, _)| i).take(MAX_ROWS).collect();
+        // A bookmark is found by its line or by the name of its file.
+        let fit = |row: &Row| fits(&row.name, query) || (row.kind == BOOKMARK && fits(&self.short(&row.path), query));
+        self.shown = self.rows.iter().enumerate().filter(|(_, row)| fit(row)).map(|(i, _)| i).take(MAX_ROWS).collect();
     }
 
     fn query(&mut self, query: &str, cx: &mut Context<Self>) {
-        if self.file.is_some() {
+        if self.file.is_some() || self.servers.is_none() {
             self.filter(query);
             cx.notify();
         } else {
@@ -194,14 +223,21 @@ impl Render for SymbolPicker {
         let theme = cx.theme();
         let (border, popover, foreground, muted) =
             (theme.border, theme.popover, theme.popover_foreground, theme.muted_foreground);
-        let project = self.file.is_none();
+        let marks = self.servers.is_none();
+        let project = self.file.is_none() && !marks;
         let items: Vec<CommandItem> = self
             .shown
             .iter()
             .filter_map(|&index| self.rows.get(index))
             .map(|row| {
                 let name = SharedString::from(row.name.clone());
-                let note = if project { Some(self.short(&row.path)) } else { row.detail.clone() };
+                let note = if marks {
+                    Some(format!("{}:{}", self.short(&row.path), row.at.0 + 1))
+                } else if project {
+                    Some(self.short(&row.path))
+                } else {
+                    row.detail.clone()
+                };
                 let (depth, kind) = (row.depth, row.kind);
                 CommandItem::new().label(row.name.clone()).child(move |_, _| {
                     h_flex()
@@ -218,7 +254,9 @@ impl Render for SymbolPicker {
             .collect();
         let this = cx.entity().downgrade();
         let (on_query, on_confirm) = (this.clone(), this.clone());
-        let (placeholder, empty) = if project {
+        let (placeholder, empty) = if marks {
+            (t("Go to a marked line\u{2026}"), t("No line of this project is marked."))
+        } else if project {
             (t("Type the name of a function, type or variable\u{2026}"), t("Nothing in the project has that name."))
         } else {
             (t("Go to a function, type or variable in this file\u{2026}"), t("The language server lists nothing in this file."))

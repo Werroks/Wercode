@@ -694,8 +694,20 @@ impl Render for SettingsView {
                     ))
                     .child(Self::row(
                         t("Type hints"),
-                        t("Show what language servers note in the code, such as the types of variables, in grey at the end of their lines."),
+                        t("Show what language servers note in the code, such as the types of variables, in grey inside the lines."),
                         switch("settings-inlay-hints", settings.inlay_hints, |s, on| s.inlay_hints = on),
+                        cx,
+                    ))
+                    .child(Self::row(
+                        t("Minimap"),
+                        t("Show a narrow picture of the whole file beside the editor; a click there goes to that place."),
+                        switch("settings-minimap", settings.minimap, |s, on| s.minimap = on),
+                        cx,
+                    ))
+                    .child(Self::row(
+                        t("Vim keys"),
+                        t("Move and edit in files with Vim's keys: Escape for Normal mode, i for Insert, v for Visual."),
+                        switch("settings-vim-mode", settings.vim_mode, |s, on| s.vim_mode = on),
                         cx,
                     ))
                     .child(updates)

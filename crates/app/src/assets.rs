@@ -8,7 +8,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 // An icon used through `gpui_kit::assets::IconName` must be listed here,
 // otherwise it silently draws as nothing.
-icon_assets!(ExtraIcons, [AppWindow, ArrowDownToLine, ArrowUpFromLine, ChevronsDownUp, Cloud, Columns2, FileDiff, FilePlus, FolderGit2, FolderPlus, GitBranch, Rows2, Save, Undo2]);
+icon_assets!(ExtraIcons, [AppWindow, ArrowDownToLine, Bookmark, ArrowUpFromLine, ChevronsDownUp, Cloud, Columns2, FileDiff, FilePlus, FolderGit2, FolderPlus, GitBranch, Rows2, Save, Undo2]);
 
 /// Embeds the named pictures from one folder of `assets/`.
 macro_rules! embed {
@@ -115,6 +115,7 @@ mod tests {
             IconName::Rows2,
             IconName::Cloud,
             IconName::Save,
+            IconName::Bookmark,
         ];
         for icon in used {
             let path = icon.path();

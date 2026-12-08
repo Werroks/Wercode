@@ -178,6 +178,8 @@ impl Vim {
                 _ => Outcome::taken(),
             };
         }
+        // Delete is `x` outside Insert mode.
+        let key = if key == "delete" && self.mode != Mode::Insert { "x" } else { key };
         match self.mode {
             Mode::Insert => {
                 if key != "escape" {

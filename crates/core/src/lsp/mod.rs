@@ -132,6 +132,8 @@ pub struct Hint {
     /// Where it goes: a 0-based line and a column in characters.
     pub line: u32,
     pub column: u32,
+    /// What it says, with a space before or after it when the server asks
+    /// for one.
     pub label: String,
     /// The protocol's kind: 1 a type, 2 a parameter name; `None` for others.
     pub kind: Option<u32>,

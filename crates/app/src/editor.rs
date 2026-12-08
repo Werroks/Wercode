@@ -1,7 +1,6 @@
 //! A file open for editing in a tab next to the terminals.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use gpui_kit::base::input::{
-    CodeActionProvider, CompletionProvider, DefinitionProvider, Diagnostic, DiagnosticSeverity, HoverProvider, Rope,
-    RopeExt as _,
+    CodeActionProvider, CompletionProvider, DefinitionProvider, Diagnostic, DiagnosticSeverity, HoverProvider,
+    InlayHintProvider, Rope, RopeExt as _,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
@@ -75,6 +74,8 @@ struct Asker {
     view: WeakEntity<EditorView>,
     /// What the servers offered last time they were asked for quick fixes.
     offered: Rc<RefCell<Vec<ServerAction>>>,
+    /// The notes the servers gave last, as the editor shows them in the lines.
+    hints: Rc<RefCell<Vec<Hint>>>,
 }
 
 impl Asker {
@@ -113,6 +114,57 @@ impl HoverProvider for Asker {
                 range: hover.range.map(|(start, end)| range(start, end)),
             }))
         })
+    }
+}
+
+/// The notes the servers want shown in the code, such as the type of a
+/// variable or the name of an argument: the editor draws them between the
+/// characters, in grey, without making them part of the text.
+impl InlayHintProvider for Asker {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::InlayHint>>> {
+        if !cx.try_global::<AppState>().is_none_or(|state| state.settings.inlay_hints) {
+            self.hints.borrow_mut().clear();
+            return Task::ready(Ok(Vec::new()));
+        }
+        // The servers get the text first: typing may not have paused yet.
+        self.servers.change(&self.path, text.to_string());
+        let last = (text.lines_len() as u32).saturating_sub(1);
+        let (sender, answer) = oneshot::channel();
+        self.servers.hints(&self.path, 0, last, move |found| {
+            let _ = sender.send(found);
+        });
+        let shown = self.hints.clone();
+        cx.foreground_executor().spawn(async move {
+            let hints: Vec<Hint> =
+                answer.await.unwrap_or_default().into_iter().filter(|hint| !hint.label.trim().is_empty()).collect();
+            let found = hints.iter().map(inlay_hint).collect();
+            *shown.borrow_mut() = hints;
+            Ok(found)
+        })
+    }
+}
+
+/// A note of the servers as the editor takes it.
+fn inlay_hint(hint: &Hint) -> lsp_types::InlayHint {
+    lsp_types::InlayHint {
+        position: Position::new(hint.line, hint.column),
+        label: lsp_types::InlayHintLabel::String(hint.label.clone()),
+        kind: match hint.kind {
+            Some(1) => Some(lsp_types::InlayHintKind::TYPE),
+            Some(2) => Some(lsp_types::InlayHintKind::PARAMETER),
+            _ => None,
+        },
+        text_edits: None,
+        tooltip: None,
+        padding_left: None,
+        padding_right: None,
+        data: None,
     }
 }
 
@@ -281,12 +333,20 @@ fn matching(mut items: Vec<lsp_types::CompletionItem>, typed: &str) -> Vec<lsp_t
 /// Lets the editor ask the language servers about the file at `path`. A
 /// definition in the same file moves the cursor there; one in another file
 /// is asked for with [`EditorEvent::Open`].
-fn connect(state: &Entity<EditorState>, servers: &Servers, path: &Path, view: WeakEntity<EditorView>, cx: &mut App) {
+fn connect(
+    state: &Entity<EditorState>,
+    servers: &Servers,
+    path: &Path,
+    view: WeakEntity<EditorView>,
+    hints: Rc<RefCell<Vec<Hint>>>,
+    cx: &mut App,
+) {
     let asker = Rc::new(Asker {
         servers: servers.clone(),
         path: path.to_path_buf(),
         view: view.clone(),
         offered: Rc::default(),
+        hints,
     });
     let own = path.to_path_buf();
     state.update(cx, |state, _| {
@@ -294,6 +354,7 @@ fn connect(state: &Entity<EditorState>, servers: &Servers, path: &Path, view: We
         lsp.hover_provider = Some(asker.clone());
         lsp.completion_provider = Some(asker.clone());
         lsp.code_action_providers = vec![asker.clone()];
+        lsp.inlay_hint_provider = Some(asker.clone());
         lsp.definition_provider = Some(asker);
         lsp.show_document = Some(Rc::new(move |place, _, cx| {
             // Not a file (a web page): the editor opens it in the browser.
@@ -348,9 +409,13 @@ pub struct EditorView {
     blamed: Option<(u32, Option<git::Blame>)>,
     blame_task: Option<Task<()>>,
     /// The named things in the file, the way they nest, for the path above
-    /// the code; and the notes the servers want shown at the ends of lines.
+    /// the code.
     symbols: Vec<Symbol>,
-    hints: Rc<Vec<Hint>>,
+    /// The notes the servers want shown in the code, as last shown.
+    hints: Rc<RefCell<Vec<Hint>>>,
+    /// Whether the notes were wanted when the settings last changed.
+    hints_wanted: bool,
+    _settings: Option<Subscription>,
     outline_task: Option<Task<()>>,
     /// The field for a new name, while a name is being renamed.
     renaming: Option<Renaming>,
@@ -407,16 +472,34 @@ impl EditorView {
                     this.show_problems(cx);
                     // A server that reports is ready to say what is in the file.
                     this.refresh_outline(cx);
+                    this.refresh_hints(cx);
                 }
                 CheckerEvent::Edits(path, edits) if *path == this.path => this.apply(edits.clone(), window, cx),
                 _ => {}
             })
         });
-        let status = checker.as_ref().filter(|_| !is_picture).map(|checker| cx.observe(checker, |this, _, cx| this.refresh_outline(cx)));
+        let status = checker.as_ref().filter(|_| !is_picture).map(|checker| {
+            cx.observe(checker, |this, _, cx| {
+                this.refresh_outline(cx);
+                this.refresh_hints(cx);
+            })
+        });
+        // The notes come and go with their switch in the settings.
+        let hints_wanted = cx.try_global::<AppState>().is_none_or(|state| state.settings.inlay_hints);
+        let settings = cx.has_global::<AppState>().then(|| {
+            cx.observe_global::<AppState>(|this: &mut Self, cx| {
+                let wanted = cx.global::<AppState>().settings.inlay_hints;
+                if wanted != this.hints_wanted {
+                    this.hints_wanted = wanted;
+                    this.refresh_hints(cx);
+                }
+            })
+        });
+        let hints: Rc<RefCell<Vec<Hint>>> = Rc::default();
         // A picture has no code for the servers to check.
         let servers = checker.filter(|_| !is_picture).map(|checker| checker.read(cx).servers().clone());
         if let Some(servers) = &servers {
-            connect(&state, servers, &path, cx.weak_entity(), cx);
+            connect(&state, servers, &path, cx.weak_entity(), hints.clone(), cx);
         }
         let watch = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -453,7 +536,9 @@ impl EditorView {
             blamed: None,
             blame_task: None,
             symbols: Vec::new(),
-            hints: Rc::default(),
+            hints,
+            hints_wanted,
+            _settings: settings,
             outline_task: None,
             renaming: None,
             _cursor: cursor,
@@ -477,7 +562,7 @@ impl EditorView {
             servers.open(&self.root, &path, self.state.read(cx).value().to_string());
         }
         if let Some(servers) = &self.servers {
-            connect(&self.state, servers, &path, cx.weak_entity(), cx);
+            connect(&self.state, servers, &path, cx.weak_entity(), self.hints.clone(), cx);
         }
         self.path = path;
         self.show_problems(cx);
@@ -578,6 +663,7 @@ impl EditorView {
                 }
                 self.show_problems(cx);
                 self.refresh_outline(cx);
+                self.refresh_hints(cx);
             }
             Err(error) => {
                 self.modified = document::modified(&self.path);
@@ -834,34 +920,31 @@ impl EditorView {
         self.refresh_outline(cx);
     }
 
-    /// Asks the servers what named things the file has and what notes they
-    /// want shown in it.
+    /// Asks the servers what named things the file has.
     fn refresh_outline(&mut self, cx: &mut Context<Self>) {
         let Some(servers) = self.servers.clone().filter(|_| self.opened) else { return };
         let path = self.path.clone();
-        let last = (self.state.read(cx).text().lines_len() as u32).saturating_sub(1);
-        let hints_wanted = cx.try_global::<AppState>().is_none_or(|state| state.settings.inlay_hints);
         self.outline_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(OUTLINE_PAUSE).await;
             let (sender, symbols) = oneshot::channel();
             servers.symbols(&path, move |found| {
                 let _ = sender.send(found);
             });
-            let (sender, hints) = oneshot::channel();
-            if hints_wanted {
-                servers.hints(&path, 0, last, move |found| {
-                    let _ = sender.send(found);
-                });
-            } else {
-                let _ = sender.send(Vec::new());
-            }
-            let (symbols, hints) = (symbols.await.unwrap_or_default(), hints.await.unwrap_or_default());
+            let symbols = symbols.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.symbols = symbols;
-                this.hints = Rc::new(hints);
                 cx.notify();
             });
         }));
+    }
+
+    /// Has the editor ask the servers for their notes again. It asks by
+    /// itself whenever the text changes; this is for when a server has just
+    /// become ready, or the notes were switched on or off.
+    fn refresh_hints(&mut self, cx: &mut Context<Self>) {
+        if self.servers.is_some() && self.opened {
+            self.state.update(cx, |state, cx| state.refresh(cx));
+        }
     }
 
     /// Opens the field for a new name of the name under the cursor.
@@ -1102,63 +1185,6 @@ fn symbol_chain(symbols: &[Symbol], line: u32) -> Vec<&Symbol> {
     chain
 }
 
-/// The servers' notes, in grey after the ends of their lines: the editor
-/// cannot put text inside a line, so they stand where nothing is in the way.
-/// Parameter names are left out; at the end of a line they say nothing.
-fn hints_layer(state: Entity<EditorState>, hints: Rc<Vec<Hint>>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let (family, size, color) = (theme.mono_font_family.clone(), theme.mono_font_size, theme.muted_foreground.opacity(0.75));
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, cx| {
-            if hints.is_empty() {
-                return;
-            }
-            let (rows, text, text_bounds, visible, line_height) = {
-                let state = state.read(cx);
-                (state.visible_row_range(), state.text().clone(), state.text_bounds(), state.input_bounds(), state.line_height())
-            };
-            let (Some(rows), Some(text_bounds), Some(line_height)) = (rows, text_bounds, line_height) else { return };
-            if rows.is_empty() {
-                return;
-            }
-            let (first, last) = {
-                let map = state.read(cx).display_map();
-                (map.display_row_to_buffer_line(rows.start) as u32, map.display_row_to_buffer_line(rows.end - 1) as u32)
-            };
-            let mut by_line: BTreeMap<u32, Vec<&Hint>> = BTreeMap::new();
-            for hint in hints.iter().filter(|h| h.kind != Some(2) && h.line >= first && h.line <= last && !h.label.is_empty()) {
-                by_line.entry(hint.line).or_default().push(hint);
-            }
-            window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
-                for (line, mut list) in by_line {
-                    if line as usize >= text.lines_len() || state.read(cx).display_map().is_buffer_line_hidden(line as usize) {
-                        continue;
-                    }
-                    list.sort_by_key(|hint| hint.column);
-                    let end = text.offset_to_offset_utf16(text.line_end_offset(line as usize));
-                    let at = state.update(cx, |state, cx| state.bounds_for_range(end..end, text_bounds, window, cx));
-                    let Some(at) = at else { continue };
-                    let label: String = list.iter().map(|hint| hint.label.as_str()).collect::<Vec<_>>().join("  ");
-                    let run = TextRun {
-                        len: label.len(),
-                        font: font(family.clone()),
-                        color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window.text_system().shape_line(label.into(), size, &[run], None);
-                    let origin = point(at.origin.x + size, at.origin.y);
-                    let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
 /// How GPUI reads a picture file, for the files a tab shows as pictures.
 fn picture_format(path: &Path) -> Option<ImageFormat> {
     Some(match document::picture_kind(path)? {
@@ -1244,7 +1270,6 @@ impl Render for EditorView {
                 .relative()
                 .size_full()
                 .child(Editor::new(&self.state).bordered(false).h(relative(1.)))
-                .child(hints_layer(self.state.clone(), self.hints.clone(), cx))
                 .into_any_element(),
         };
         v_flex()
@@ -1278,7 +1303,7 @@ impl EditorView {
     }
 
     pub fn hint_labels(&self) -> Vec<String> {
-        self.hints.iter().map(|hint| hint.label.clone()).collect()
+        self.hints.borrow().iter().map(|hint| hint.label.clone()).collect()
     }
 
     pub fn is_renaming(&self) -> bool {

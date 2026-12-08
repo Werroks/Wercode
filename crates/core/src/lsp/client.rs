@@ -766,7 +766,16 @@ impl Session {
                         Value::Array(parts) => parts.iter().filter_map(|p| p["value"].as_str()).collect(),
                         _ => return None,
                     };
-                    Some(Hint { line, column, label: label.trim().to_string(), kind: hint["kind"].as_u64().map(|k| k as u32) })
+                    // The space the server wants on either side, so a
+                    // note does not touch the code it stands between.
+                    let mut label = label.trim().to_string();
+                    if hint["paddingLeft"].as_bool() == Some(true) {
+                        label.insert(0, ' ');
+                    }
+                    if hint["paddingRight"].as_bool() == Some(true) {
+                        label.push(' ');
+                    }
+                    Some(Hint { line, column, label, kind: hint["kind"].as_u64().map(|k| k as u32) })
                 });
                 reply(hints.collect());
             }

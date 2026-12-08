@@ -8,7 +8,7 @@ license.workspace = true
 anyhow = "1.0.104"
 futures = "0.3"
 # Each grammar is compiled in; the list is the languages the editor highlights.
-gpui-kit = { version = "0.9.1", features = [
+gpui-kit = { version = "0.13.0", features = [
     "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-css", "tree-sitter-diff",
     "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript",
     "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-python",
@@ -21,7 +21,7 @@ serde_json = "1.0.154"
 wercode-core = { version = "0.7.4", path = "../core" }
 
 [dev-dependencies]
-gpui-kit = { version = "0.9.1", features = ["test-support"] }
+gpui-kit = { version = "0.13.0", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

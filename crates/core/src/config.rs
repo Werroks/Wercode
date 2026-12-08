@@ -64,8 +64,14 @@ pub struct Settings {
     /// where its language server can.
     pub format_on_save: bool,
     /// Show what language servers note in the code, such as the types of
-    /// variables, at the end of their lines.
+    /// variables, inside the lines.
     pub inlay_hints: bool,
+    /// A narrow picture of the whole file beside the editor, to see where
+    /// one is and jump elsewhere with a click.
+    pub minimap: bool,
+    /// Move and edit in the editor with Vim's keys: Normal, Insert and
+    /// Visual modes.
+    pub vim_mode: bool,
     /// The language of the interface: "auto" follows the computer, or one of
     /// "en", "ru", "de", "es", "zh".
     pub language: String,
@@ -109,6 +115,8 @@ impl Default for Settings {
             language_servers: true,
             format_on_save: false,
             inlay_hints: true,
+            minimap: true,
+            vim_mode: false,
             language: "auto".into(),
             keys: BTreeMap::new(),
         }

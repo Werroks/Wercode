@@ -24,6 +24,7 @@ use wercode_core::tasks::{self, Task as ProjectTask};
 use wercode_core::watch::{self, Watch};
 
 use crate::editor::{RenameSymbol, Save, SplitEditorDown, SplitEditorRight};
+use crate::bookmarks::{self, GoToBookmark, NextBookmark, PreviousBookmark, ToggleBookmark};
 use crate::symbols::{GoToProjectSymbol, GoToSymbol, SymbolPicker, SymbolsEvent};
 use crate::lsp::RestartLanguageServers;
 use crate::panel::git as git_panel;
@@ -199,6 +200,10 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Editor: Open a File Below\u{2026}"), Box::new(SplitEditorDown)),
         (t("Go to Symbol in File\u{2026}"), Box::new(GoToSymbol)),
         (t("Go to Symbol in Project\u{2026}"), Box::new(GoToProjectSymbol)),
+        (t("Bookmarks: Mark or Unmark the Line"), Box::new(ToggleBookmark)),
+        (t("Bookmarks: Next in the File"), Box::new(NextBookmark)),
+        (t("Bookmarks: Previous in the File"), Box::new(PreviousBookmark)),
+        (t("Bookmarks: Go to Bookmark\u{2026}"), Box::new(GoToBookmark)),
         (t("View: Toggle Side Panel"), Box::new(TogglePanel)),
         (t("View: Zen Mode"), Box::new(ToggleZen)),
         (t("View: Show Files"), Box::new(ShowFiles)),
@@ -324,6 +329,7 @@ pub struct Workspace {
     _bounds: Subscription,
     /// A download or a waiting update shows in the status bar.
     _updates: Subscription,
+    _bookmarks: Subscription,
     /// What the language servers report shows in the status bar.
     _checks: Option<Subscription>,
 }
@@ -347,6 +353,8 @@ impl Workspace {
         }
         let bounds = cx.observe_window_bounds(window, |this, window, cx| this.remember_window(window, cx));
         let updates = cx.observe_global::<update::Updater>(|_, cx| cx.notify());
+        // A line marked or unmarked in a file is saved with the project.
+        let marks = cx.observe_global::<bookmarks::Bookmarks>(|this, cx| this.remember_layout(cx));
         let checks = crate::lsp::checker(cx).map(|checker| cx.observe(&checker, |_, _, cx| cx.notify()));
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -373,6 +381,7 @@ impl Workspace {
             save_task: None,
             _bounds: bounds,
             _updates: updates,
+            _bookmarks: marks,
             _checks: checks,
         };
         this.save_recent();
@@ -381,6 +390,10 @@ impl Workspace {
 
     /// Opens a folder, with the tabs it had when it was last open.
     fn open(root: PathBuf, layout: Option<&Layout>, window: &mut Window, cx: &mut Context<Self>) -> Project {
+        // Before the tabs, so the files they open find their marks.
+        if let Some(layout) = layout {
+            bookmarks::restore(&layout.bookmarks, cx);
+        }
         let terminals = cx.new(|cx| TerminalArea::new(root.clone(), layout, window, cx));
         let files = cx.new(|cx| FilesPanel::new(root.clone(), window, cx));
         let search = cx.new(|cx| SearchPanel::new(root.clone(), window, cx));
@@ -851,6 +864,40 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lists the marked lines of the project's files, to go to one.
+    fn open_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        let Some(project) = &self.project else { return };
+        let root = project.root.clone();
+        let area = project.terminals.clone();
+        // Each line as it reads now: from the open tab, else from the disk.
+        let mut found = Vec::new();
+        for (path, lines) in bookmarks::in_project(&root, cx) {
+            let text = area
+                .read(cx)
+                .editor_for(&path, cx)
+                .map(|editor| editor.read(cx).value(cx))
+                .or_else(|| std::fs::read_to_string(&path).ok())
+                .unwrap_or_default();
+            let all: Vec<&str> = text.lines().collect();
+            for line in lines {
+                let said = all.get(line as usize).map(|text| text.trim().to_string()).unwrap_or_default();
+                found.push((path.clone(), line, said));
+            }
+        }
+        let picker = cx.new(|cx| SymbolPicker::bookmarks(root, found, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this, _, event: &SymbolsEvent, window, cx| match event {
+            SymbolsEvent::Open { path, line, column } => {
+                this.symbols = None;
+                this.open_file(path.clone(), Some((*line, *column)), window, cx);
+                cx.notify();
+            }
+            SymbolsEvent::Close => this.close_symbols(window, cx),
+        });
+        self.symbols = Some((picker, subscription));
+        cx.notify();
+    }
+
     fn close_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.symbols.take().is_some() {
             self.focus_terminals(window, cx);
@@ -1005,7 +1052,8 @@ impl Workspace {
     /// Notes which tabs are open, and saves that a moment later.
     fn remember_layout(&mut self, cx: &mut Context<Self>) {
         let Some(project) = &self.project else { return };
-        let layout = project.terminals.read(cx).layout(cx);
+        let mut layout = project.terminals.read(cx).layout(cx);
+        layout.bookmarks = bookmarks::in_project(&project.root, cx);
         if self.state.layouts.get(&project.root) != Some(&layout) {
             self.state.layouts.insert(project.root.clone(), layout);
             self.save_later(cx);
@@ -2647,6 +2695,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &GoToSymbol, window, cx| this.open_symbols(false, window, cx)))
             .on_action(cx.listener(|this, _: &GoToProjectSymbol, window, cx| this.open_symbols(true, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToBookmark, window, cx| this.open_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(window, cx)))
             .on_action(cx.listener(|this, _: &SwitchWorktree, window, cx| this.open_worktrees(window, cx)))
             .on_action(cx.listener(|this, _: &git_panel::Pull, window, cx| this.git_remote(Remote::Pull, window, cx)))
@@ -4174,6 +4223,110 @@ three
         click(cx);
         wait_until(cx, "the file on disk", |_| disk() == "zero two one\n");
         assert_eq!(unsaved(cx), 0);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn bookmarks_move_with_the_text_and_come_back_with_the_project(cx: &mut TestAppContext) {
+        let root = project_dir("bookmarks");
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
+        let f = open(cx, "bookmarks");
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.open_file(path.clone(), Some((2, 1)), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = area.read_with(cx, |a, cx| a.editor_for(&path, cx)).unwrap();
+        wait_until(cx, "the file's text", |cx| editor.read_with(cx, |e, cx| e.text(cx)).starts_with("one"));
+        let marked = |cx: &mut TestAppContext| editor.read_with(cx, |e, _| e.bookmarked());
+
+        // Ctrl+F2 marks the line of the cursor, and again takes the mark away.
+        press(cx, f.window, &["ctrl-f2"]);
+        cx.run_until_parked();
+        assert_eq!(marked(cx), [1]);
+        cx.update_window(f.window, |_, window, cx| editor.update(cx, |e, cx| e.go_to(4, Some(1), window, cx))).unwrap();
+        press(cx, f.window, &["ctrl-f2"]);
+        cx.run_until_parked();
+        assert_eq!(marked(cx), [1, 3]);
+
+        // A line added above moves the marks down with their lines.
+        cx.update_window(f.window, |_, window, cx| editor.update(cx, |e, cx| e.go_to(1, Some(1), window, cx))).unwrap();
+        cx.update_window(f.window, |_, window, cx| window.input("zero\n", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(marked(cx), [2, 4]);
+        assert_eq!(cx.update(|cx| crate::bookmarks::of(&path, cx)), [2, 4]);
+
+        // Alt+PageDown goes to the next mark, round the end of the file.
+        let line = |cx: &mut TestAppContext| editor.read_with(cx, |e, cx| e.cursor_line(cx));
+        press(cx, f.window, &["alt-pagedown"]);
+        cx.run_until_parked();
+        assert_eq!(line(cx), 2);
+        press(cx, f.window, &["alt-pagedown"]);
+        cx.run_until_parked();
+        assert_eq!(line(cx), 4);
+        press(cx, f.window, &["alt-pagedown"]);
+        cx.run_until_parked();
+        assert_eq!(line(cx), 2);
+        press(cx, f.window, &["alt-pageup"]);
+        cx.run_until_parked();
+        assert_eq!(line(cx), 4);
+
+        // The marks are saved with the project and come back with it.
+        cx.update(|cx| f.workspace.update(cx, |w, cx| w.remember_layout(cx)));
+        let saved = cx.update(|cx| f.workspace.read(cx).state.layouts.get(&root).cloned()).unwrap();
+        assert_eq!(saved.bookmarks.get(&path), Some(&vec![2, 4]));
+        cx.update(|cx| crate::bookmarks::set(&path, Vec::new(), cx));
+        cx.update(|cx| crate::bookmarks::restore(&saved.bookmarks, cx));
+        assert_eq!(cx.update(|cx| crate::bookmarks::of(&path, cx)), [2, 4]);
+
+        // The list of the project's marks shows each line as it reads now.
+        cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(crate::bookmarks::GoToBookmark), cx))
+            .unwrap();
+        cx.run_until_parked();
+        let listed = cx.update(|cx| f.workspace.read(cx).symbols.as_ref().map(|(picker, _)| picker.read(cx).listed()));
+        assert_eq!(listed, Some(vec!["two".to_string(), "four".to_string()]));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn conflicts_are_resolved_with_buttons_in_the_file(cx: &mut TestAppContext) {
+        let root = project_dir("conflictbuttons");
+        let path = root.join("merge.txt");
+        let text = "top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nmiddle\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feature\n";
+        std::fs::write(&path, text).unwrap();
+        let f = open(cx, "conflictbuttons");
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.open_file(path.clone(), Some((1, 1)), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = area.read_with(cx, |a, cx| a.editor_for(&path, cx)).unwrap();
+        let content = |cx: &mut TestAppContext| editor.read_with(cx, |e, cx| e.text(cx));
+        wait_until(cx, "the file's text", |cx| content(cx) == text);
+        assert_eq!(editor.read_with(cx, |e, _| e.conflict_starts()), [1, 7]);
+
+        // Each conflict on screen has its buttons; the first keeps the change coming in.
+        cx.update_window(f.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.update_window(f.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        assert!(cx.update_window(f.window, |_, window, _| window.try_find("conflict-ours-1").is_some()).unwrap());
+        cx.update_window(f.window, |_, window, cx| window.click("conflict-theirs-0", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(content(cx), "top\ntheirs\nmiddle\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feature\n");
+        assert_eq!(editor.read_with(cx, |e, _| e.conflict_starts()), [3]);
+
+        // Both sides, one after the other; then undo brings the conflict back.
+        cx.update_window(f.window, |_, window, cx| editor.update(cx, |e, cx| e.resolve_conflict(0, wercode_core::changes::Keep::Both, window, cx)))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(content(cx), "top\ntheirs\nmiddle\nx\ny\n");
+        assert!(editor.read_with(cx, |e, _| e.conflict_starts()).is_empty());
+        cx.update_window(f.window, |_, window, cx| editor.focus_handle(cx).focus(window, cx)).unwrap();
+        press(cx, f.window, &["ctrl-z"]);
+        cx.run_until_parked();
+        assert_eq!(content(cx), "top\ntheirs\nmiddle\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feature\n");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

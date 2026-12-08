@@ -179,11 +179,11 @@ pub enum Keep {
 
 /// One conflict in a text, as indices of its lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Region {
+pub struct Region {
     /// From the `<<<<<<<` line to the `>>>>>>>` line, both included.
-    whole: std::ops::Range<usize>,
-    ours: std::ops::Range<usize>,
-    theirs: std::ops::Range<usize>,
+    pub whole: std::ops::Range<usize>,
+    pub ours: std::ops::Range<usize>,
+    pub theirs: std::ops::Range<usize>,
 }
 
 /// Whether a line is a conflict marker: seven of the same sign, then a space
@@ -235,6 +235,16 @@ fn regions(lines: &[&str]) -> Option<Vec<Region>> {
         }
     }
     open.is_none().then_some(found)
+}
+
+/// The conflicts of a text, in order; none when its markers do not make
+/// whole conflicts (half-typed, or in a file that only talks about them).
+pub fn conflicts_in(text: &str) -> Vec<Region> {
+    if !text.contains("<<<<<<<") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    regions(&lines).unwrap_or_default()
 }
 
 /// How many conflicts a text has; `None` when its markers are broken.
@@ -856,6 +866,10 @@ mod tests {
     fn a_conflict_keeps_the_side_chosen() {
         let two = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nb\r\n<<<<<<< HEAD\nx\n||||||| base\nw\n=======\ny\n>>>>>>> feature";
         assert_eq!(conflict_count(two), Some(2));
+        let found = conflicts_in(two);
+        assert_eq!((found[0].whole.clone(), found[0].ours.clone(), found[0].theirs.clone()), (1..6, 2..3, 4..5));
+        assert_eq!((found[1].whole.clone(), found[1].ours.clone(), found[1].theirs.clone()), (7..14, 8..9, 12..13));
+        assert!(conflicts_in("<<<<<<< a\nx\n").is_empty() && conflicts_in("plain\n").is_empty());
         assert_eq!(resolve(two, 0, Keep::Ours).unwrap(), two.replace("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n", "ours\n"));
         assert_eq!(resolve(two, 0, Keep::Theirs).unwrap(), two.replace("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n", "theirs\n"));
         // The ancestor's lines go; the file's last marker had no line ending.

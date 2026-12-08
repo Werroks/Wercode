@@ -22,6 +22,9 @@ pub struct Layout {
     pub dock_ratio: Option<f32>,
     /// With the terminal below the files: the terminal is put away.
     pub terminal_hidden: bool,
+    /// The marked lines of the project's files, 0-based.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bookmarks: BTreeMap<PathBuf, Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

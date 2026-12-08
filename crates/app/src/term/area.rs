@@ -3137,6 +3137,49 @@ two
         assert!(!shown.contains("wercode-first") && !shown.contains("wercode-second"), "Escape threw away the first lines: {shown:?}");
     }
 
+    /// Ctrl+C throws away what is typed at the PowerShell prompt and stops a
+    /// running command. Windows PowerShell 5.1 at its prompt gets it as a
+    /// press carrying the letter (`input::ctrl_letter`): with the control
+    /// character its PSReadLine read the key through the keyboard layout, and
+    /// under a Russian one typed "с".
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    async fn ctrl_c_throws_the_line_away_and_stops_a_command(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // As `main` does: the test may have been started ignoring Ctrl+C.
+        wercode_core::environment::hear_ctrl_c();
+        let (window, area) = open(cx);
+        let pane = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        let screen = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.screen_text());
+        wait_until(cx, "the shell asking for the key presses of the console", |cx| {
+            pane.read_with(cx, |p, _| p.win32_input())
+        });
+        wait_until(cx, "the prompt", |cx| screen(cx).contains("PS "));
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-thrown", cx)).unwrap();
+        wait_until(cx, "the typed line", |cx| screen(cx).contains("wercode-thrown"));
+        press(cx, window, &["ctrl-c"]);
+        wait_until(cx, "the line thrown away", |cx| screen(cx).contains("wercode-thrown^C"));
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-kept", cx)).unwrap();
+        press(cx, window, &["enter"]);
+        wait_until(cx, "the command typed after Ctrl+C", |cx| screen(cx).matches("wercode-kept").count() >= 2);
+        let shown = screen(cx);
+        assert_eq!(shown.matches("wercode-thrown").count(), 1, "typed, never run: {shown:?}");
+        assert!(!shown.contains("cecho"), "Ctrl+C typed nothing: {shown:?}");
+
+        // A command running in PowerShell itself stops: the wait is shorter
+        // than the sleep.
+        cx.update_window(window, |_, window, cx| window.input("Start-Sleep 60", cx)).unwrap();
+        press(cx, window, &["enter"]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        cx.run_until_parked();
+        let prompts = screen(cx).matches("PS ").count();
+        press(cx, window, &["ctrl-c"]);
+        wait_until(cx, "the prompt after the sleep is stopped", |cx| screen(cx).matches("PS ").count() > prompts);
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-after", cx)).unwrap();
+        press(cx, window, &["enter"]);
+        wait_until(cx, "the command after the stopped one", |cx| screen(cx).matches("wercode-after").count() >= 2);
+    }
+
     /// Cmd keys belong to the app, as in every Mac terminal: Cmd+V pastes
     /// and no Cmd key is typed into the shell.
     #[gpui_kit::test]

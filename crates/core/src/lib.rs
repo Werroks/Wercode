@@ -24,4 +24,5 @@ pub mod tasks;
 pub mod terminal;
 pub mod theme;
 pub mod update;
+pub mod vim;
 pub mod watch;

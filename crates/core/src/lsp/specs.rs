@@ -181,13 +181,16 @@ pub fn builtin() -> Vec<Spec> {
                 Some("pip install ruff"),
             )
         },
-        spec(
-            "gopls",
-            vec![program("gopls", &[])],
-            &["go"],
-            &["go.work", "go.mod"],
-            Some("go install golang.org/x/tools/gopls@latest"),
-        ),
+        Spec {
+            download: Some(Download::Go { module: "golang.org/x/tools/gopls", binary: "gopls" }),
+            ..spec(
+                "gopls",
+                vec![program("gopls", &[])],
+                &["go"],
+                &["go.work", "go.mod"],
+                Some("go install golang.org/x/tools/gopls@latest"),
+            )
+        },
         Spec {
             download: Some(Download::GitHub { repo: "clangd/clangd", asset: clangd_asset, binary: "clangd" }),
             ..spec(
@@ -258,7 +261,10 @@ pub fn builtin() -> Vec<Spec> {
                 Some("cargo install taplo-cli --locked --features lsp"),
             )
         },
-        spec("ruby-lsp", vec![program("ruby-lsp", &[])], &["ruby"], &["Gemfile"], Some("gem install ruby-lsp")),
+        Spec {
+            download: Some(Download::Gem { gem: "ruby-lsp", binary: "ruby-lsp" }),
+            ..spec("ruby-lsp", vec![program("ruby-lsp", &[])], &["ruby"], &["Gemfile"], Some("gem install ruby-lsp"))
+        },
     ]
 }
 

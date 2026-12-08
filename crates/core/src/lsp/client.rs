@@ -163,7 +163,7 @@ fn find(spec: &Spec) -> Option<(Program, PathBuf)> {
         let program = Program {
             program: fetched.program.to_string_lossy().into_owned(),
             args: fetched.args.iter().cloned().chain(base.args.iter().cloned()).collect(),
-            env: base.env.clone(),
+            env: base.env.iter().cloned().chain(fetched.env.iter().cloned()).collect(),
         };
         Some((program, fetched.program))
     })

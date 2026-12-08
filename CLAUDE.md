@@ -71,8 +71,12 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   `crates/app/src/assets.rs`. The test there checks the ones in use.
 - UI tests that start a shell must call `cx.executor().allow_parking()`, or the
   PTY reader thread makes the test scheduler fail the test at random.
-- `Cargo.lock` pins `taffy` 0.15.0 and `unicode-properties` 0.1.3 for the GPUI
-  test build. Do not `cargo update` them blindly.
+- `Cargo.lock` pins `unicode-properties` 0.1.3 for the GPUI test build. Do
+  not `cargo update` it blindly. (`taffy` was pinned to 0.15.0 too until the
+  component library 0.13, whose GPUI needs 0.16.)
+- Since the component library 0.13 a window opens asynchronously:
+  `gpui_kit::open_window` returns a task. Tests open theirs with
+  `crate::test_window`, which waits for it.
 - Git is read by running the system `git` (`core::git`). Keep it off the UI
   thread and keep `GIT_OPTIONAL_LOCKS=0`.
 - The Windows icon is resource 1 of the executable (`crates/app/build.rs`);

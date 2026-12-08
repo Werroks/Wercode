@@ -37,6 +37,20 @@ fn window_bounds(state: &State, cx: &App) -> Option<WindowBounds> {
     Some(if state.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
+/// Opens a window in a test and waits for it: windows open asynchronously.
+#[cfg(test)]
+pub fn test_window<V: Render>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> (AnyWindowHandle, Entity<V>) {
+    let opening = cx.update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, build));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = opened.clone();
+    cx.foreground_executor().spawn(async move { *slot.borrow_mut() = Some(opening.await) }).detach();
+    cx.run_until_parked();
+    opened.take().expect("the test window opened").expect("the test window opens")
+}
+
 fn main() {
     // SAFETY: first thing in `main`; no other thread has started yet.
     unsafe { wercode_core::environment::drop_leftovers() };

@@ -2356,7 +2356,7 @@ impl Render for TerminalArea {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat, TestAppContext, WindowOptions,
+        AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat, TestAppContext,
     };
     use wercode_core::config::Settings;
 
@@ -2370,12 +2370,9 @@ mod tests {
             crate::theme::apply(Settings::default(), cx);
             crate::term::init(cx);
             crate::editor::init(cx);
-            let dir = std::env::temp_dir();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| TerminalArea::new(dir, None, window, cx))
-            })
-            .unwrap()
-        })
+        });
+        let dir = std::env::temp_dir();
+        crate::test_window(cx, |window, cx| cx.new(|cx| TerminalArea::new(dir, None, window, cx)))
     }
 
     fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &[&str]) {
@@ -2857,12 +2854,8 @@ two
             active: 7,
         };
         let root = dir.clone();
-        let (_, restored) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| TerminalArea::new(root, Some(&saved), window, cx))
-            })
-            .unwrap()
-        });
+        let (_, restored) =
+            crate::test_window(cx, move |window, cx| cx.new(|cx| TerminalArea::new(root, Some(&saved), window, cx)));
         let layout = restored.read_with(cx, |a, cx| a.layout(cx));
         assert_eq!(layout.tabs.len(), 2);
         assert_eq!(layout.active, 1);
@@ -2941,12 +2934,8 @@ two
         // Written down and put back the same way; a second file that is gone is left out.
         let saved = Layout { tabs: vec![file(&a, Some((&c, true))), file(&b, Some((&dir.join("gone.txt"), false)))], ..Layout::default() };
         let root = dir.clone();
-        let (_, restored) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| TerminalArea::new(root, Some(&saved), window, cx))
-            })
-            .unwrap()
-        });
+        let (_, restored) =
+            crate::test_window(cx, move |window, cx| cx.new(|cx| TerminalArea::new(root, Some(&saved), window, cx)));
         assert_eq!(restored.read_with(cx, |a, cx| a.layout(cx).tabs), [file(&a, Some((&c, true))), file(&b, None)]);
         let _ = std::fs::remove_dir_all(&dir);
     }

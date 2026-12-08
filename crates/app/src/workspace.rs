@@ -110,7 +110,7 @@ pub fn open_window(
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(root, state, state_path, window, cx))
     })
-    .expect("failed to open window");
+    .detach_and_log_err(cx);
 }
 
 /// Makes a path absolute and drops the Windows `\\?\` prefix, which shells
@@ -2724,7 +2724,7 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext};
     use wercode_core::config::Settings;
     use wercode_core::state::{self, State};
 
@@ -2747,18 +2747,16 @@ mod tests {
         }
         let state_path = dir.join("state.json");
         let root = project.then(|| normalize(&dir.join("one")));
-        let (window, workspace) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(Settings::default(), cx);
             crate::term::init(cx);
             crate::editor::init(cx);
             super::init(cx);
-            let path = state_path.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(root, State::default(), Some(path), window, cx))
-            })
-            .unwrap()
         });
+        let path = state_path.clone();
+        let (window, workspace) =
+            crate::test_window(cx, |window, cx| cx.new(|cx| Workspace::new(root, State::default(), Some(path), window, cx)));
         Fixture { window, workspace, dir, state_path }
     }
 
@@ -4245,12 +4243,9 @@ three
         assert_eq!(layout.tabs[2], TabLayout::File { path: path.clone(), beside: None });
 
         let state_path = f.state_path.clone();
-        let (_, reopened) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(Some(root.clone()), saved, Some(state_path), window, cx))
-            })
-            .unwrap()
-        });
+        let reopen = root.clone();
+        let (_, reopened) =
+            crate::test_window(cx, move |window, cx| cx.new(|cx| Workspace::new(Some(reopen), saved, Some(state_path), window, cx)));
         let layout = reopened.read_with(cx, |w, cx| w.terminals().read(cx).layout(cx));
         assert_eq!(shape(&layout), (vec![2, 1, 0], 1));
 

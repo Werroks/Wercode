@@ -4331,6 +4331,68 @@ three
     }
 
     #[gpui_kit::test]
+    async fn vim_keys_edit_the_file(cx: &mut TestAppContext) {
+        use wercode_core::vim::Mode;
+        let root = project_dir("vimkeys");
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one two three\nfour\n").unwrap();
+        let f = open(cx, "vimkeys");
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        cx.update(|cx| crate::theme::change_settings(cx, |s| s.vim_mode = true)).unwrap();
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.open_file(path.clone(), Some((1, 1)), window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = area.read_with(cx, |a, cx| a.editor_for(&path, cx)).unwrap();
+        let content = |cx: &mut TestAppContext| editor.read_with(cx, |e, cx| e.text(cx));
+        wait_until(cx, "the file's text", |cx| content(cx) == "one two three\nfour\n");
+        cx.update_window(f.window, |_, window, cx| editor.focus_handle(cx).focus(window, cx)).unwrap();
+        let mode = |cx: &mut TestAppContext| editor.read_with(cx, |e, _| e.vim_mode());
+        let keys = |cx: &mut TestAppContext, keys: &[&str]| {
+            press(cx, f.window, keys);
+            cx.run_until_parked();
+        };
+        assert_eq!(mode(cx), Some(Mode::Normal));
+
+        // In Normal mode a letter is a command, never typed text.
+        keys(cx, &["q", "d", "w"]);
+        assert_eq!(content(cx), "two three\nfour\n");
+        keys(cx, &["i"]);
+        assert_eq!(mode(cx), Some(Mode::Insert));
+        cx.update_window(f.window, |_, window, cx| window.input("new ", cx)).unwrap();
+        keys(cx, &["escape"]);
+        assert_eq!(mode(cx), Some(Mode::Normal));
+        assert_eq!(content(cx), "new two three\nfour\n");
+        keys(cx, &["j", "d", "d"]);
+        assert_eq!(content(cx), "new two three\n");
+        keys(cx, &["u"]);
+        assert_eq!(content(cx), "new two three\nfour\n");
+
+        // Visual mode, then Enter and Backspace as Vim's motions.
+        keys(cx, &["g", "g", "v", "e"]);
+        assert_eq!(mode(cx), Some(Mode::Visual));
+        assert_eq!(editor.read_with(cx, |e, cx| e.selected(cx)), 0..3);
+        keys(cx, &["d"]);
+        assert_eq!(content(cx), " two three\nfour\n");
+        keys(cx, &["enter", "x"]);
+        assert_eq!(content(cx), " two three\nour\n");
+
+        // `:w` saves the file.
+        keys(cx, &[":", "w", "enter"]);
+        wait_until(cx, "the file on disk", |_| std::fs::read_to_string(&path).unwrap() == " two three\nour\n");
+
+        // Turned off, the keys type again.
+        cx.update(|cx| crate::theme::change_settings(cx, |s| s.vim_mode = false)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(mode(cx), None);
+        cx.update_window(f.window, |_, window, cx| window.input("z", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(content(cx).contains('z'));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
     async fn closing_without_saving_leaves_the_file_alone(cx: &mut TestAppContext) {
         let root = project_dir("discard");
         let path = root.join("notes.txt");

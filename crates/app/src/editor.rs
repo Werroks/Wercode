@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use wercode_core::document::{self, Document, Format, LoadError};
 use wercode_core::changes::{self as merge, Keep, Region};
 use wercode_core::git;
+use wercode_core::vim::{Command as VimCommand, Mode as VimMode, Outcome as VimOutcome, Vim};
 use wercode_core::i18n::{t, tf};
 use wercode_core::linediff::{self, Kind};
 use wercode_core::lsp::{Action as ServerAction, Edit, Hint, Problem, Servers, Severity, Symbol, Value, path_from_uri, uri_from_path};
@@ -439,6 +440,12 @@ pub struct EditorView {
     _conflict_lines: LineDecorationCollection,
     /// The picture of the file beside it is shown (`minimap` in the settings).
     minimap_shown: bool,
+    /// Vim's keys, while `vim_mode` is on in the settings.
+    vim: Option<Vim>,
+    /// The selection Vim made last, to tell when the mouse makes another.
+    vim_selection: Option<std::ops::Range<usize>>,
+    /// What the last `:` command said, until the next key.
+    vim_message: Option<SharedString>,
     /// A drag in that picture, between frames.
     minimap_drag: Rc<Cell<Option<crate::minimap::Drag>>>,
     /// Whether the notes were wanted when the settings last changed.
@@ -531,6 +538,13 @@ impl EditorView {
         let settings = cx.has_global::<AppState>().then(|| {
             cx.observe_global::<AppState>(|this: &mut Self, cx| {
                 let minimap = cx.global::<AppState>().settings.minimap;
+                let vim = cx.global::<AppState>().settings.vim_mode;
+                if vim != this.vim.is_some() {
+                    this.vim = vim.then(Vim::new);
+                    this.vim_selection = None;
+                    this.vim_message = None;
+                    cx.notify();
+                }
                 if minimap != this.minimap_shown {
                     this.minimap_shown = minimap;
                     cx.notify();
@@ -596,6 +610,9 @@ impl EditorView {
             _conflict_lines: conflict_lines,
             minimap_shown: cx.try_global::<AppState>().is_some_and(|state| state.settings.minimap),
             minimap_drag: Rc::default(),
+            vim: cx.try_global::<AppState>().is_some_and(|state| state.settings.vim_mode).then(Vim::new),
+            vim_selection: None,
+            vim_message: None,
             outline_task: None,
             renaming: None,
             _cursor: cursor,
@@ -749,6 +766,145 @@ impl EditorView {
                     .into_any_element(),
             );
         }
+        shown
+    }
+
+    /// Whether Vim reads the keys: it is on, and the keyboard is in the text.
+    fn vim_active(&self, window: &Window, cx: &App) -> bool {
+        self.vim.is_some()
+            && self.loaded
+            && self.problem.is_none()
+            && self.picture_kind.is_none()
+            && self.state.focus_handle(cx).is_focused(window)
+    }
+
+    /// A key that types no command of the editor's: Vim reads it outside
+    /// Insert mode, and the text never sees it.
+    fn vim_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.vim_active(window, cx) {
+            return;
+        }
+        let Some(vim) = &self.vim else { return };
+        if vim.mode == VimMode::Insert && vim.command_line.is_none() {
+            return;
+        }
+        let literal = vim.command_line.is_some() || matches!(vim.pending().chars().last(), Some('f' | 'F' | 't' | 'T' | 'r'));
+        let Some(key) = crate::vim::key_name(&event.keystroke, literal) else { return };
+        if self.vim_press(&key, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// A key the editor has a command for (Escape, Enter, Backspace, the
+    /// arrows, Ctrl+R): Vim gets it first, outside Insert mode.
+    fn vim_action(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.vim_active(window, cx) {
+            return;
+        }
+        let Some(vim) = &self.vim else { return };
+        let typing = vim.mode == VimMode::Insert && vim.command_line.is_none();
+        let visual = matches!(vim.mode, VimMode::Visual | VimMode::VisualLine);
+        // In Normal mode the arrows move the caret as they always do.
+        if (typing && key != "escape") || (matches!(key, "left" | "right" | "up" | "down") && !visual) {
+            return;
+        }
+        if self.vim_press(key, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Gives Vim a key, and does what it says; whether it took the key.
+    fn vim_press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let text = state.value().to_string();
+        let selected = state.selected_range();
+        let cursor = state.cursor();
+        let shown = state.line_height().map_or(40, |height| (f32::from(state.input_bounds().size.height) / f32::from(height)) as usize);
+        let Some(vim) = self.vim.as_mut() else { return false };
+        vim.view_lines = shown.max(2);
+        match vim.mode {
+            // Selected with the mouse, or by the editor: Visual mode over it.
+            VimMode::Normal if !selected.is_empty() && vim.command_line.is_none() => {
+                let last = crate::vim::char_before(&text, selected.end);
+                if cursor == selected.start { vim.select(last, selected.start) } else { vim.select(selected.start, last) }
+            }
+            VimMode::Visual | VimMode::VisualLine if self.vim_selection.as_ref() != Some(&selected) => {
+                vim.reset();
+                if !selected.is_empty() {
+                    let last = crate::vim::char_before(&text, selected.end);
+                    vim.select(selected.start, last);
+                }
+            }
+            _ => {}
+        }
+        self.vim_message = None;
+        let out = vim.press(key, &text, cursor);
+        let taken = out.taken;
+        self.vim_apply(out, window, cx);
+        cx.notify();
+        taken
+    }
+
+    fn vim_apply(&mut self, out: VimOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((range, new)) = out.edit {
+            let text = self.state.read(cx).text().clone();
+            let (start, end) = (text.offset_to_position(range.start), text.offset_to_position(range.end));
+            self.apply(vec![Edit { start: (start.line, start.character), end: (end.line, end.character), text: new }], window, cx);
+        }
+        if let Some((range, reversed)) = out.selection {
+            self.state.update(cx, |state, cx| state.set_selected_range_with_direction(range.clone(), reversed, cx));
+            self.vim_selection = Some(range);
+        } else if let Some(at) = out.cursor {
+            self.state.update(cx, |state, cx| state.set_selected_range(at..at, cx));
+            self.vim_selection = None;
+        }
+        let close = |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(crate::term::CloseTab), cx);
+        match out.command {
+            None => {}
+            Some(VimCommand::Undo) => window.dispatch_action(Box::new(gpui_kit::component::input::Undo), cx),
+            Some(VimCommand::Redo) => window.dispatch_action(Box::new(gpui_kit::component::input::Redo), cx),
+            Some(VimCommand::Search) => window.dispatch_action(Box::new(gpui_kit::component::input::Search), cx),
+            Some(VimCommand::Save) => self.save(|_, _| {}, window, cx),
+            Some(VimCommand::SaveAndClose) => self.save(close, window, cx),
+            Some(VimCommand::Close) => close(window, cx),
+            Some(VimCommand::Unknown(said)) => {
+                self.vim_message = Some(tf("Not an editor command: {command}", &[("command", &said)]).into());
+            }
+        }
+    }
+
+    /// The mode of Vim in the corner of the editor, with a command being
+    /// typed; and the block cursor of Normal mode.
+    fn render_vim(&self, cx: &App) -> Vec<AnyElement> {
+        let Some(vim) = &self.vim else { return Vec::new() };
+        let theme = cx.theme();
+        let mut shown = Vec::new();
+        if vim.mode == VimMode::Normal && vim.command_line.is_none() {
+            shown.push(crate::vim::block_cursor(&self.state, theme.foreground.opacity(0.4)).into_any_element());
+        }
+        let (said, color) = match (&self.vim_message, &vim.command_line) {
+            (Some(message), _) => (message.to_string(), theme.danger),
+            (None, Some(line)) => (format!(":{line}"), theme.foreground),
+            (None, None) => {
+                let pending = vim.pending();
+                let name = crate::vim::mode_name(vim.mode);
+                (if pending.is_empty() { name.to_string() } else { format!("{name}  {pending}") }, theme.muted_foreground)
+            }
+        };
+        shown.push(
+            div()
+                .id("vim-mode")
+                .absolute()
+                .bottom(px(14.))
+                .right(px(18.))
+                .px_2()
+                .rounded_sm()
+                .text_xs()
+                .bg(theme.secondary)
+                .text_color(color)
+                .child(said)
+                .into_any_element(),
+        );
         shown
     }
 
@@ -1035,8 +1191,9 @@ impl EditorView {
         if !self.loaded || self.problem.is_some() {
             return;
         }
-        // The buttons of the conflicts follow the text as it scrolls.
-        if !self.conflicts.borrow().is_empty() {
+        // The buttons of the conflicts follow the text as it scrolls, and
+        // the mode of Vim shows what is selected.
+        if !self.conflicts.borrow().is_empty() || self.vim.is_some() {
             cx.notify();
         }
         // The editor tells of every edit here too: the marks may have moved.
@@ -1529,6 +1686,7 @@ fn diagnostic(problem: &Problem) -> Diagnostic {
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let conflict_buttons = self.render_conflict_buttons(cx);
+        let vim = self.render_vim(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let body = match &self.problem {
@@ -1573,7 +1731,8 @@ impl Render for EditorView {
                         .min_w_0()
                         .h_full()
                         .child(Editor::new(&self.state).bordered(false).h(relative(1.)))
-                        .children(conflict_buttons),
+                        .children(conflict_buttons)
+                        .children(vim),
                 )
                 .when(self.minimap_shown, |row| {
                     row.child(crate::minimap::minimap(&self.state, self.bookmark_rows.clone(), self.minimap_drag.clone()))
@@ -1586,6 +1745,18 @@ impl Render for EditorView {
             .size_full()
             .bg(theme.background)
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(|_, _| {}, window, cx)))
+            // Vim reads keys before the editor does.
+            .capture_key_down(cx.listener(Self::vim_key_down))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| this.vim_action("escape", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Enter, window, cx| this.vim_action("enter", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Backspace, window, cx| this.vim_action("backspace", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Delete, window, cx| this.vim_action("delete", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::IndentInline, window, cx| this.vim_action("tab", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveLeft, window, cx| this.vim_action("left", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveRight, window, cx| this.vim_action("right", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveUp, window, cx| this.vim_action("up", window, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveDown, window, cx| this.vim_action("down", window, cx)))
+            .capture_action(cx.listener(|this, _: &crate::symbols::GoToSymbol, window, cx| this.vim_action("ctrl-r", window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.start_rename(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
             .on_action(cx.listener(|this, _: &NextBookmark, window, cx| this.go_to_bookmark(false, window, cx)))
@@ -1616,6 +1787,16 @@ impl EditorView {
     /// The line of the cursor, 0-based.
     pub fn cursor_line(&self, cx: &App) -> u32 {
         self.state.read(cx).cursor_position().line
+    }
+
+    /// What is selected, as byte offsets.
+    pub fn selected(&self, cx: &App) -> std::ops::Range<usize> {
+        self.state.read(cx).selected_range()
+    }
+
+    /// The mode of Vim, while it is on.
+    pub fn vim_mode(&self) -> Option<VimMode> {
+        self.vim.as_ref().map(|vim| vim.mode)
     }
 
     /// Where the conflicts start, 0-based lines.

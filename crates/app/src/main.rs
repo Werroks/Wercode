@@ -4,6 +4,7 @@
 mod assets;
 mod bookmarks;
 mod minimap;
+mod vim;
 mod changes;
 mod symbols;
 mod diff;

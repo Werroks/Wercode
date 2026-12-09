@@ -184,10 +184,13 @@ mod tests {
     #[test]
     fn powershell_is_told_by_its_program() {
         let shell = |program: &str| Shell { program: PathBuf::from(program), args: Vec::new() };
-        assert!(shell(r"C:\Program Files\PowerShell\7\pwsh.exe").is_powershell());
         assert!(shell("PowerShell.EXE").is_powershell());
         assert!(shell("/usr/bin/pwsh").is_powershell());
-        assert!(!shell(r"C:\Windows\System32\cmd.exe").is_powershell());
         assert!(!shell("/bin/zsh").is_powershell());
+        // A backslash parts a path only on Windows.
+        if cfg!(windows) {
+            assert!(shell(r"C:\Program Files\PowerShell\7\pwsh.exe").is_powershell());
+            assert!(!shell(r"C:\Windows\System32\cmd.exe").is_powershell());
+        }
     }
 }

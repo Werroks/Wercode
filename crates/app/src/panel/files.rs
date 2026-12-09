@@ -64,7 +64,7 @@ impl Render for DraggedPath {
 }
 
 /// The program the user's shell tools open files with, if one is set.
-fn terminal_editor() -> Option<String> {
+pub fn terminal_editor() -> Option<String> {
     ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())

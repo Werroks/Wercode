@@ -1,6 +1,7 @@
 //! The terminal widget: paints a [`Frame`] and feeds input back to the shell.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,6 +37,8 @@ struct Metrics {
     origin: Point<Pixels>,
     cell_w: Pixels,
     line_h: Pixels,
+    /// The cursor's cell (row, column) in the last frame, if it shows.
+    cursor: Option<(usize, usize)>,
 }
 
 pub enum TerminalViewEvent {
@@ -60,6 +63,8 @@ pub struct TerminalView {
     metrics: Rc<Cell<Metrics>>,
     /// Short name of the shell program, shown in the tab.
     shell_name: SharedString,
+    /// The shell is PowerShell, whose command lines differ from the others'.
+    powershell: bool,
     title: SharedString,
     error: Option<SharedString>,
     exit_code: Option<Option<u32>>,
@@ -79,6 +84,12 @@ pub struct TerminalView {
     find: Option<FindBar>,
     /// The shell asked for when it was opened; `None` is the settings' one.
     chosen_shell: Option<String>,
+    /// What an input method (Chinese, Japanese, Korean) is composing and
+    /// has not handed over yet. It is drawn at the cursor; the shell gets
+    /// only the finished text.
+    marked: Option<String>,
+    /// `marked` as last drawn, for placing the input method's window.
+    marked_line: Rc<RefCell<Option<ShapedLine>>>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -118,6 +129,7 @@ impl TerminalView {
             }
         };
 
+        let powershell = shell.is_powershell();
         let shell = if settings.shell_integration {
             wercode_core::shell::with_integration(shell)
         } else {
@@ -162,6 +174,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             metrics: Rc::new(Cell::new(Metrics::default())),
             shell_name: title.clone(),
+            powershell,
             title,
             error,
             exit_code: None,
@@ -177,6 +190,8 @@ impl TerminalView {
             _events: Some(events),
             find: None,
             chosen_shell: chosen,
+            marked: None,
+            marked_line: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -245,6 +260,10 @@ impl TerminalView {
     }
 
     /// Types a command into the shell and presses Enter.
+    pub fn is_powershell(&self) -> bool {
+        self.powershell
+    }
+
     pub fn run(&self, command: &str) {
         if let Some(term) = &self.term {
             term.write(format!("{command}\r").as_bytes());
@@ -852,6 +871,124 @@ struct Painted {
     link_color: Hsla,
     /// Hovered link to underline: (row, first column, one past the last).
     hover: Option<(usize, usize, usize)>,
+    /// Text an input method is composing, drawn over the cursor.
+    marked: Option<ShapedLine>,
+}
+
+/// A position in UTF-16 code units, as input methods count, as a byte
+/// offset into `text`.
+fn utf16_to_byte(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (ix, ch) in text.char_indices() {
+        if units >= utf16 {
+            return ix;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.marked.as_deref().unwrap_or("");
+        let (start, end) = (utf16_to_byte(text, range.start), utf16_to_byte(text, range.end));
+        let units = |s: &str| s.encode_utf16().count();
+        *adjusted_range = Some(units(&text[..start])..units(&text[..end.max(start)]));
+        Some(text[start..end.max(start)].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // The caret is at the end of what is being composed.
+        let end = self.marked.as_deref().map_or(0, |text| text.encode_utf16().count());
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_deref().filter(|text| !text.is_empty()).map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        if text.is_empty() {
+            // A Japanese input method clears what it composed this way.
+            cx.notify();
+            return;
+        }
+        self.send(text.as_bytes(), cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!new_text.is_empty()).then(|| new_text.to_string());
+        self.blink_on = true;
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let m = self.metrics.get();
+        let (row, col) = m.cursor?;
+        let text = self.marked.as_deref().unwrap_or("");
+        let shift = self
+            .marked_line
+            .borrow()
+            .as_ref()
+            .map_or(px(0.), |line| line.x_for_index(utf16_to_byte(text, range_utf16.start)));
+        let mut origin = point(m.origin.x + m.cell_w * col as f32 + shift, m.origin.y + m.line_h * row as f32);
+        if cfg!(windows) {
+            // Windows puts the candidate list at the middle of these bounds:
+            // half a line lower, it starts under the line instead of over it.
+            origin.y += m.line_h / 2.;
+        }
+        Some(Bounds::new(origin, size(m.cell_w, m.line_h)))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.term.is_some() && self.exit_code.is_none()
+    }
 }
 
 fn same_style(a: &FrameCell, b: &FrameCell) -> bool {
@@ -911,6 +1048,10 @@ impl Render for TerminalView {
         };
 
         let shared = self.metrics.clone();
+        let marked = self.marked.clone().filter(|_| focused);
+        let marked_line = self.marked_line.clone();
+        let view = cx.entity();
+        let focus = self.focus.clone();
         let grid = canvas(
             move |bounds, window, _cx| {
                 let mut base = font(font_family.clone());
@@ -920,14 +1061,32 @@ impl Render for TerminalView {
                 let cell_w = text_system
                     .em_advance(font_id, font_size)
                     .unwrap_or(font_size * 0.6);
-                let metrics = Metrics { origin: bounds.origin, cell_w, line_h };
-                shared.set(metrics);
-
                 let cols = (bounds.size.width / cell_w).floor().max(2.0) as u16;
                 let rows = (bounds.size.height / line_h).floor().max(1.0) as u16;
                 term.resize(cols, rows);
 
                 let mut frame = term.frame(&palette);
+                let cursor = frame.cursor.map(|(row, col, _)| (row, col));
+                let metrics = Metrics { origin: bounds.origin, cell_w, line_h, cursor };
+                shared.set(metrics);
+                let composing = marked.as_ref().filter(|text| !text.is_empty() && cursor.is_some());
+                if composing.is_some() {
+                    // The composed text stands where the cursor is.
+                    frame.cursor = None;
+                }
+                let marked = composing.map(|text| {
+                    let color = hsla(palette.foreground);
+                    let run = TextRun {
+                        len: text.len(),
+                        font: base.clone(),
+                        color,
+                        background_color: None,
+                        underline: Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false }),
+                        strikethrough: None,
+                    };
+                    text_system.shape_line(text.clone().into(), font_size, &[run], None)
+                });
+                *marked_line.borrow_mut() = marked.clone();
                 if focused
                     && show_cursor
                     && let Some((row, col, CursorKind::Block)) = frame.cursor
@@ -998,10 +1157,14 @@ impl Render for TerminalView {
                     default_bg: palette.background,
                     link_color,
                     hover,
+                    marked,
                 }
             },
-            move |_bounds, painted: Painted, window, cx| {
-                let Metrics { origin, cell_w, line_h } = painted.metrics;
+            move |bounds, painted: Painted, window, cx| {
+                // Text from an input method comes in here; a key press the
+                // terminal handles itself never does.
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                let Metrics { origin, cell_w, line_h, cursor: marked_at } = painted.metrics;
                 let frame = &painted.frame;
                 let cell_bounds = |row: usize, col: usize, span: usize| {
                     Bounds::new(
@@ -1074,6 +1237,15 @@ impl Render for TerminalView {
                         ));
                     }
                 }
+                if let (Some(line), Some((row, col))) = (&painted.marked, marked_at) {
+                    // What the input method is composing, over the cursor's
+                    // cell, with the caret after it.
+                    let at = point(origin.x + cell_w * col as f32, origin.y + line_h * row as f32);
+                    let width = line.width;
+                    window.paint_quad(fill(Bounds::new(at, size(width + px(2.), line_h)), hsla(painted.default_bg)));
+                    let _ = line.paint(at, line_h, TextAlign::Left, None, window, cx);
+                    window.paint_quad(fill(Bounds::new(point(at.x + width, at.y), size(px(2.), line_h)), painted.cursor_color));
+                }
             },
         )
         .size_full();
@@ -1109,5 +1281,9 @@ impl TerminalView {
 
     pub fn win32_input(&self) -> bool {
         self.term.as_ref().is_some_and(|term| term.modes().win32_input)
+    }
+
+    pub fn composing(&self) -> Option<&str> {
+        self.marked.as_deref()
     }
 }

@@ -113,10 +113,13 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
 - `drive.ps1` holds keys with `down:<vk>` and `up:<vk>` (Ctrl 17, Shift 16,
   Alt 18): `down:17; down:16; key:84; up:16; up:17` is Ctrl+Shift+T. A plain
   `key:` never has Ctrl with it.
-- `drive.ps1`'s `text:` (WM_CHAR) does not reach the current window. Type
-  with `key:` and virtual key codes; switch the window to the English layout
-  first (`WM_INPUTLANGCHANGEREQUEST` with `LoadKeyboardLayout("00000409")`),
-  or the letters come out in the user's layout.
+- `drive.ps1`'s `text:` (WM_CHAR) reaches a terminal, any letters, as an
+  input method's finished text; it splits steps at `;`, so send one command
+  per step. It does not reach a control that takes no text input. For key
+  presses use `key:` and virtual key codes; switch the window to the English
+  layout first (`WM_INPUTLANGCHANGEREQUEST` with
+  `LoadKeyboardLayout("00000409")`), or the letters come out in the user's
+  layout.
 - Only builds with `WERCODE_RELEASE` set at compile time (the release
   workflow) update themselves. To release: raise `version` in `Cargo.toml`,
   commit, push, then push the tag `v<version>`.

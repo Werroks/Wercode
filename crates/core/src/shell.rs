@@ -9,6 +9,30 @@ pub struct Shell {
     pub args: Vec<String>,
 }
 
+impl Shell {
+    /// True for PowerShell, the one built into Windows or the new one.
+    pub fn is_powershell(&self) -> bool {
+        let stem = self.program.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        stem == "pwsh" || stem == "powershell"
+    }
+}
+
+/// The line that opens `file`, already quoted for the shell, in `editor`:
+/// the user's `VISUAL` or `EDITOR`, a program and its arguments. A program
+/// path with spaces and no quotes gets them. PowerShell runs a quoted
+/// program only after `&`: a line that starts with a string is an
+/// expression to it, and the file name after it a mistake.
+pub fn editor_line(editor: &str, file: &str, powershell: bool) -> String {
+    let editor = editor.trim();
+    let program = if editor.contains(' ') && Path::new(editor).is_file() {
+        format!("\"{editor}\"")
+    } else {
+        editor.to_string()
+    };
+    let call = if powershell && program.starts_with(['"', '\'']) { "& " } else { "" };
+    format!("{call}{program} {file}")
+}
+
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -83,12 +107,7 @@ if ($l.Provider.Name -eq 'FileSystem') { \
 /// Adds what the shell needs to report its working directory, when we know
 /// how to ask and the user has not given the shell a command of their own.
 pub fn with_integration(mut shell: Shell) -> Shell {
-    let stem = shell
-        .program
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let is_powershell = stem == "pwsh" || stem == "powershell";
+    let is_powershell = shell.is_powershell();
     let has_command = shell.args.iter().any(|a| {
         let a = a.to_ascii_lowercase();
         ["-command", "-c", "-file", "-f", "-encodedcommand", "-e", "-ec", "-noexit"]
@@ -140,5 +159,35 @@ mod tests {
             assert!(Path::new(&shell.setting).is_file(), "{shell:?}");
             assert!(found[..index].iter().all(|f| f.setting != shell.setting));
         }
+    }
+
+    #[test]
+    fn the_editor_line_suits_the_shell() {
+        assert_eq!(editor_line(" vim ", "notes.txt", true), "vim notes.txt");
+        assert_eq!(editor_line("code --wait", "\"my notes.txt\"", false), "code --wait \"my notes.txt\"");
+        let quoted = r#""C:\Program Files\Vim\vim.exe""#;
+        assert_eq!(editor_line(quoted, "a.txt", true), format!("& {quoted} a.txt"));
+        assert_eq!(editor_line(quoted, "a.txt", false), format!("{quoted} a.txt"));
+        assert_eq!(editor_line("'nvim'", "a.txt", true), "& 'nvim' a.txt");
+
+        // A program's whole path with spaces, as Windows users often set it.
+        let dir = std::env::temp_dir().join(format!("wercode editor {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("ed.exe");
+        std::fs::write(&program, "").unwrap();
+        let shown = program.to_string_lossy();
+        assert_eq!(editor_line(&shown, "a.txt", true), format!("& \"{shown}\" a.txt"));
+        assert_eq!(editor_line(&shown, "a.txt", false), format!("\"{shown}\" a.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn powershell_is_told_by_its_program() {
+        let shell = |program: &str| Shell { program: PathBuf::from(program), args: Vec::new() };
+        assert!(shell(r"C:\Program Files\PowerShell\7\pwsh.exe").is_powershell());
+        assert!(shell("PowerShell.EXE").is_powershell());
+        assert!(shell("/usr/bin/pwsh").is_powershell());
+        assert!(!shell(r"C:\Windows\System32\cmd.exe").is_powershell());
+        assert!(!shell("/bin/zsh").is_powershell());
     }
 }

@@ -8361,7 +8361,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wercode"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -8374,7 +8374,7 @@ dependencies = [
 
 [[package]]
 name = "wercode-core"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

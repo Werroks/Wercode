@@ -1042,6 +1042,17 @@ impl TerminalArea {
         }
     }
 
+    /// Opens `path` in `editor` (the user's `VISUAL` or `EDITOR`) in a new
+    /// terminal tab, in words its shell understands.
+    pub fn open_in_editor(&mut self, editor: &str, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(window, cx);
+        if let Some(pane) = self.tabs[self.active].active_pane() {
+            let pane = pane.read(cx);
+            let file = fs_ops::for_shell(path, Some(&self.root_dir));
+            pane.run(&shell::editor_line(editor, &file, pane.is_powershell()));
+        }
+    }
+
     /// Git has a new commit or another branch: open files count their
     /// changed lines from it.
     pub fn git_changed(&mut self, cx: &mut Context<Self>) {
@@ -2394,6 +2405,9 @@ mod tests {
     async fn shortcuts_split_switch_and_close(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let (window, area) = open(cx);
+        // A shell still starting may have a child for a moment, and closing
+        // would stop to ask (that question has a test of its own).
+        cx.update(|cx| cx.global_mut::<crate::theme::AppState>().settings.confirm_close = false);
         assert_eq!(shape(cx, &area), (1, 0, 1));
 
         press(cx, window, &["ctrl-shift-d", "ctrl-shift-e"]);
@@ -3178,6 +3192,71 @@ two
         cx.update_window(window, |_, window, cx| window.input("echo wercode-after", cx)).unwrap();
         press(cx, window, &["enter"]);
         wait_until(cx, "the command after the stopped one", |cx| screen(cx).matches("wercode-after").count() >= 2);
+    }
+
+    /// What an input method (Chinese, Japanese) is composing is drawn at the
+    /// cursor and kept from the shell; the text it hands over is typed once.
+    #[gpui_kit::test]
+    async fn an_input_method_types_only_the_text_it_hands_over(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, Context, EntityInputHandler as _, Window};
+
+        use super::TerminalView;
+
+        cx.executor().allow_parking();
+        let (window, area) = open(cx);
+        let pane = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        // A wide character is followed by an empty cell.
+        let screen = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.screen_text().replace('\0', ""));
+        let ime = |cx: &mut TestAppContext, f: &mut dyn FnMut(&mut TerminalView, &mut Window, &mut Context<TerminalView>)| {
+            cx.update_window(window, |_, window, cx| {
+                pane.update(cx, |view, cx| f(view, window, cx));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        if cfg!(windows) {
+            wait_until(cx, "the shell asking for the key presses of the console", |cx| {
+                pane.read_with(cx, |p, _| p.win32_input())
+            });
+            wait_until(cx, "the prompt", |cx| screen(cx).contains("PS "));
+        } else {
+            wait_until(cx, "the prompt", |cx| !screen(cx).trim().is_empty());
+        }
+        cx.update_window(window, |_, window, cx| window.input("echo wercode-ime-", cx)).unwrap();
+        wait_until(cx, "the typed start", |cx| screen(cx).contains("wercode-ime-"));
+
+        ime(cx, &mut |view, window, cx| view.replace_and_mark_text_in_range(None, "zhong", None, window, cx));
+        ime(cx, &mut |view, window, cx| {
+            assert_eq!(view.composing(), Some("zhong"));
+            assert_eq!(view.marked_text_range(window, cx), Some(0..5));
+            assert_eq!(view.selected_text_range(false, window, cx).map(|s| s.range), Some(5..5));
+            let mut adjusted = None;
+            assert_eq!(view.text_for_range(1..3, &mut adjusted, window, cx).as_deref(), Some("ho"));
+            assert_eq!(adjusted, Some(1..3));
+            // The input method puts its window by the letter it is at.
+            let first = view.bounds_for_range(0..0, Bounds::default(), window, cx).expect("the cursor's place");
+            let third = view.bounds_for_range(3..3, Bounds::default(), window, cx).unwrap();
+            assert!(third.origin.x > first.origin.x, "{first:?} then {third:?}");
+            assert_eq!(third.origin.y, first.origin.y);
+        });
+
+        // A Japanese input method throws away what it composed this way.
+        ime(cx, &mut |view, window, cx| view.replace_text_in_range(None, "", window, cx));
+        assert_eq!(pane.read_with(cx, |p, _| p.composing().map(str::to_owned)), None);
+
+        ime(cx, &mut |view, window, cx| view.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx));
+        ime(cx, &mut |view, window, cx| view.replace_text_in_range(None, "中文", window, cx));
+        assert_eq!(pane.read_with(cx, |p, _| p.composing().map(str::to_owned)), None);
+        cx.update_window(window, |_, window, cx| window.input("-end", cx)).unwrap();
+        wait_until(cx, "the text typed after the input method's", |cx| screen(cx).contains("-end"));
+        let shown = screen(cx);
+        assert!(!shown.contains("zhong"), "nothing composed reached the shell: {shown:?}");
+        // How a shell shows other letters depends on its locale; Windows'
+        // console always has them.
+        if cfg!(windows) {
+            assert!(shown.contains("wercode-ime-中文-end"), "typed once, in place: {shown:?}");
+        }
     }
 
     /// Cmd keys belong to the app, as in every Mac terminal: Cmd+V pastes

@@ -17,7 +17,6 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wercode_core::finder;
-use wercode_core::fs_ops;
 use wercode_core::git::{self, RepoStatus};
 use wercode_core::state::{self, Layout, State};
 use wercode_core::tasks::{self, Task as ProjectTask};
@@ -403,7 +402,7 @@ impl Workspace {
         let subscriptions = [
             cx.subscribe_in(&files, window, |this, _, event, window, cx| {
                 let Some(project) = &this.project else { return };
-                let (terminals, root) = (project.terminals.clone(), project.root.clone());
+                let terminals = project.terminals.clone();
                 match event {
                     FilesEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                     FilesEvent::OpenBeside(path) => {
@@ -413,9 +412,9 @@ impl Workspace {
                         terminals.update(cx, |area, cx| area.insert_path(path, window, cx));
                     }
                     FilesEvent::OpenInTerminal(path) => {
-                        let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_default();
-                        let command = format!("{} {}", editor.trim(), fs_ops::for_shell(path, Some(&root)));
-                        terminals.update(cx, |area, cx| area.run_in_new_tab(&command, window, cx));
+                        if let Some(editor) = crate::panel::files::terminal_editor() {
+                            terminals.update(cx, |area, cx| area.open_in_editor(&editor, path, window, cx));
+                        }
                     }
                     FilesEvent::Renamed { from, to } => {
                         terminals.update(cx, |area, cx| area.path_renamed(from, to, cx));

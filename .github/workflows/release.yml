@@ -72,55 +72,29 @@ jobs:
           path: dist/*.exe
           if-no-files-found: error
 
-  # The Apple silicon and Intel programs are built side by side, each in a
-  # job of its own (they took turns in one job before, half the time of the
-  # whole release); macos-bundle joins them into one Wercode.app.
+  # Wercode.app holds the Apple silicon and the Intel program, built here in
+  # one job. Before 0.7.6 a job built each half and a third joined them: three
+  # Mac machines in turn, and when GitHub had none free for one of them the
+  # release went out without a Mac (0.7.4, 0.7.5). One job is slower but needs
+  # one machine.
   macos:
     needs: version
     runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          # The job's name is the same for both: the target tells the caches apart.
-          key: ${{ matrix.target }}
           save-if: ${{ env.SAVE_CACHE }}
       - name: Build
-        run: cargo build --release --locked -p wercode --target ${{ matrix.target }}
+        run: cargo build --release --locked -p wercode --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Bundle
+        if: env.SHIP == 'true'
+        run: sh packaging/macos/bundle.sh "${{ needs.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         if: env.SHIP == 'true'
-        with:
-          name: macos-program-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/wercode
-          if-no-files-found: error
-          retention-days: 1
-
-  macos-bundle:
-    needs: [version, macos]
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-program-aarch64-apple-darwin
-          path: target/aarch64-apple-darwin/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-program-x86_64-apple-darwin
-          path: target/x86_64-apple-darwin/release
-      - name: Bundle
-        run: |
-          # Artifacts do not keep the mark that a file is a program.
-          chmod +x target/*/release/wercode
-          sh packaging/macos/bundle.sh "${{ needs.version.outputs.version }}"
-      - uses: actions/upload-artifact@v4
         with:
           name: release-macos
           path: |
@@ -162,7 +136,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [version, windows, macos-bundle, linux]
+    needs: [version, windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -171,7 +145,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          # The packed files only, not the two halves of the Mac program.
           pattern: release-*
           merge-multiple: true
       - name: Manifest

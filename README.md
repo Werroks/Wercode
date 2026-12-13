@@ -276,15 +276,18 @@ Ideas and bug reports are welcome in [Issues](https://github.com/Werroks/Wercode
 
 ## Support Wercode
 
-Wercode is free and open source, and it stays that way. If it saves you time and you
-want to help it grow, you can send **USDT on the TRON network (TRC-20)** to:
+Wercode is free and open source, and it stays that way. The easiest way to help is to
+**[give it a star on GitHub](https://github.com/Werroks/Wercode)**: it helps other people
+find it. If it saves you time and you want to help it grow, you can also send
+**USDT on the TRON network (TRC-20)** to:
 
 ```
 TVb5SbxLo7kWetAw3Y7n4bdArfsfD1wLRX
 ```
 
 Send only USDT on TRC-20 to this address; coins sent on another network are lost.
-The same address is in Wercode under Settings → **Support Wercode**, with a button to copy it.
+The same address is in Wercode under Settings → **Support Wercode**, with a button to copy it
+and one that opens this page to give it a star.
 Thank you!
 
 ## License

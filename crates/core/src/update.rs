@@ -24,6 +24,8 @@ use crate::i18n::{t, tf};
 /// GitHub sends this address to the manifest of the latest release.
 pub const MANIFEST_URL: &str = "https://github.com/Werroks/Wercode/releases/latest/download/latest.json";
 pub const RELEASES_URL: &str = "https://github.com/Werroks/Wercode/releases";
+/// Wercode's page on GitHub, where people can give it a star.
+pub const REPO_URL: &str = "https://github.com/Werroks/Wercode";
 
 /// The version of this build.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

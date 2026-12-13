@@ -67,7 +67,9 @@ actions!(
         /// Hides the title bar, the side panel and the status bar and fills
         /// the screen with the tabs (on Linux the window keeps its size), or
         /// brings everything back.
-        ToggleZen
+        ToggleZen,
+        /// Opens Wercode's page on GitHub, where it can be given a star.
+        StarOnGitHub
     ]
 );
 
@@ -225,6 +227,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Git: Stage All Changes"), Box::new(git_panel::StageAll)),
         (t("Git: Show All Changes"), Box::new(git_panel::ShowAllChanges)),
         (t("Help: Check for Updates"), Box::new(CheckForUpdates)),
+        (t("Help: Star Wercode on GitHub"), Box::new(StarOnGitHub)),
     ]
 }
 
@@ -2228,7 +2231,18 @@ impl Workspace {
                     d.child(div().my_2().h(px(1.)).bg(border))
                         .child(div().px_3().py_1().text_xs().text_color(muted).child(t("RECENT PROJECTS")))
                         .children(rows)
-                }),
+                })
+                // Quiet, at the bottom: a star helps other people find Wercode.
+                .child(
+                    h_flex().pt_6().px_1().child(
+                        Button::new("welcome-star")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Star)
+                            .label(t("Star on GitHub"))
+                            .on_click(|_: &ClickEvent, _, cx| cx.open_url(wercode_core::update::REPO_URL)),
+                    ),
+                ),
         )
     }
 
@@ -2710,6 +2724,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.palette = None;
                 update::check(true, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &StarOnGitHub, _, cx| {
+                this.palette = None;
+                cx.open_url(wercode_core::update::REPO_URL);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseForUpdate, window, cx| {

@@ -399,7 +399,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// How to support Wercode: the address for USDT and a button to copy it.
+    /// How to support Wercode: a star on GitHub, and the address for USDT
+    /// with a button to copy it.
     fn render_support(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (muted, border, mono) = (theme.muted_foreground, theme.border, theme.mono_font_family.clone());
@@ -414,7 +415,20 @@ impl SettingsView {
                     .child(div().text_sm().child(t("Support Wercode"))),
             )
             .child(div().text_xs().text_color(muted).child(t(
-                "Wercode is free and open source. If it saves you time and you want to help it grow, you can send USDT on the TRON network (TRC-20) to this address:",
+                "Wercode is free and open source. A star on GitHub helps other people find it.",
+            )))
+            .child(
+                h_flex().child(
+                    Button::new("settings-star")
+                        .small()
+                        .outline()
+                        .icon(IconName::Star)
+                        .label(t("Star on GitHub"))
+                        .on_click(|_: &ClickEvent, _, cx| cx.open_url(wercode_core::update::REPO_URL)),
+                ),
+            )
+            .child(div().text_xs().text_color(muted).child(t(
+                "If it saves you time and you want to help it grow, you can also send USDT on the TRON network (TRC-20) to this address:",
             )))
             .child(
                 h_flex()

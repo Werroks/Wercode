@@ -116,6 +116,7 @@ mod tests {
             IconName::Cloud,
             IconName::Save,
             IconName::Bookmark,
+            IconName::Star,
         ];
         for icon in used {
             let path = icon.path();

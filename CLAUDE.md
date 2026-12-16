@@ -45,7 +45,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   `diff.rs` (the changes to a file in a tab), `changes.rs` (every change
   in one tab, with buttons for each hunk),
   `settings.rs` (the settings screen), `keymap.rs` (every shortcut, and the
-  user's own from `[keys]`), `assets.rs` (bundled icons), `theme.rs`.
+  user's own from `[keys]`), `assets.rs` (bundled icons), `theme.rs`,
+  `whats_new.rs` (the card that tells what is new after an update).
 - `assets/themes/*.toml` — built-in colour schemes, compiled in.
 - `docs/` — planning notes: `features.csv`, `build-log.md`, `architecture.md`.
 - `packaging/` — the Windows installer script, the macOS bundle and the Linux
@@ -121,8 +122,10 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   `LoadKeyboardLayout("00000409")`), or the letters come out in the user's
   layout.
 - Only builds with `WERCODE_RELEASE` set at compile time (the release
-  workflow) update themselves. To release: raise `version` in `Cargo.toml`,
-  commit, push, then push the tag `v<version>`.
+  workflow) update themselves. To release: make `whats_new.rs` list what is
+  new in this release (with its translations), or empty it; raise `version`
+  in `Cargo.toml`, commit, push, then push the tag `v<version>`. A list left
+  from the last release would be shown again after the next update.
 - Tests that need a language server run the test binary itself as one
   (`core::lsp::fake`): a plain `#[test]` calls `fake::serve()` when an
   environment variable is set, and the spec starts the binary with

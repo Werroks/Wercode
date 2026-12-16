@@ -41,8 +41,45 @@ pub fn link_at(row: &[char], col: usize, cwd: Option<&Path>) -> Option<Link> {
     if let Some(link) = url_in(row, start, end) {
         return (link.start <= col && col < link.end).then_some(link);
     }
-    let link = path_in(row, start, end, cwd)?;
-    (link.start <= col && col < link.end).then_some(link)
+    let covers = |link: &Link| link.start <= col && col < link.end;
+    if let Some(link) = path_in(row, start, end, cwd) {
+        return covers(&link).then_some(link);
+    }
+    path_with_spaces(row, col, cwd).filter(covers)
+}
+
+/// Most words a path with spaces in it may take.
+const MAX_WORDS: usize = 8;
+
+/// A path with spaces in it, such as `C:\Program Files\…` or the folder in a
+/// PowerShell prompt: the longest run of words around `col` that is a path
+/// on disk, so a whole path wins over a piece of it.
+fn path_with_spaces(row: &[char], col: usize, cwd: Option<&Path>) -> Option<Link> {
+    let blank = |c: char| c == ' ' || c == '\t';
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < row.len() {
+        if blank(row[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < row.len() && !blank(row[i]) {
+            i += 1;
+        }
+        words.push((start, i));
+    }
+    let at = words.iter().position(|&(start, end)| start <= col && col < end)?;
+    for len in (2..=MAX_WORDS).rev() {
+        for first in at.saturating_sub(len - 1)..=at {
+            let Some(&(_, end)) = words.get(first + len - 1) else { continue };
+            let link = path_in(row, words[first].0, end, cwd);
+            if link.as_ref().is_some_and(|l| l.start <= col && col < l.end) {
+                return link;
+            }
+        }
+    }
+    None
 }
 
 fn text(row: &[char], start: usize, end: usize) -> String {
@@ -208,6 +245,36 @@ mod tests {
         // Relative paths need a directory to resolve against.
         let r = row("src/main.rs");
         assert!(link_at(&r, 2, None).is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A path with spaces is one link wherever it is pointed at: quoted, in a
+    /// PowerShell prompt, or with a position after it.
+    #[test]
+    fn finds_paths_with_spaces() {
+        let dir = std::env::temp_dir().join(format!("wercode-links-spaces-{}", std::process::id()));
+        let folder = dir.join("my  big project");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src").join("main file.rs"), "fn main() {}").unwrap();
+        let shown = folder.display().to_string();
+
+        let line = format!("PS {shown}> ");
+        let r = row(&line);
+        for col in [4, 3 + shown.len() - 2] {
+            let link = link_at(&r, col, None).unwrap_or_else(|| panic!("nothing at {col} in {line:?}"));
+            assert_eq!(link.target, LinkTarget::Path { path: folder.clone(), line: None, col: None });
+            assert_eq!((link.start, link.end), (3, 3 + shown.chars().count()));
+        }
+        assert!(link_at(&r, 0, None).is_none(), "PS is not part of it");
+
+        let r = row("error: 'src/main file.rs:7:2' is wrong");
+        let link = link_at(&r, 20, Some(&folder)).unwrap();
+        assert_eq!(
+            link.target,
+            LinkTarget::Path { path: folder.join("src/main file.rs"), line: Some(7), col: Some(2) }
+        );
+        assert!(link_at(&r, 33, Some(&folder)).is_none(), "\"wrong\" is not a path");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

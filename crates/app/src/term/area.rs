@@ -3254,6 +3254,65 @@ two
         .unwrap();
     }
 
+    /// A selection dragged above the terminal scrolls the output under it, and
+    /// stops when the button is let go.
+    #[gpui_kit::test]
+    async fn a_selection_dragged_past_the_top_scrolls_the_output(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, px};
+
+        let (window, area) = open(cx);
+        let pane = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        wait_for_prompt(cx, &pane);
+        // The typed command shows `wercode-line-` too; only the output has the number after it.
+        let count = if cfg!(windows) {
+            "1..300 | % { \"wercode-line-$_\" }"
+        } else {
+            "seq 300 | sed 's/^/wercode-line-/'"
+        };
+        pane.read_with(cx, |p, _| p.run(count));
+        let screen = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.screen_text());
+        wait_until(cx, "three hundred lines", |cx| screen(cx).contains("wercode-line-300"));
+        // And the prompt after them: nothing else may arrive while dragging.
+        let mut last = screen(cx);
+        wait_until(cx, "the output to stop", |cx| {
+            std::thread::sleep(Duration::from_millis(300));
+            cx.run_until_parked();
+            let now = screen(cx);
+            std::mem::replace(&mut last, now.clone()) == now
+        });
+        cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+
+        let start = pane.read_with(cx, |p, _| p.cell_center(3, 0));
+        let mut above = start;
+        above.y = px(1.);
+        let send = |cx: &mut TestAppContext, event: gpui_kit::PlatformInput| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let modifiers = Modifiers::default();
+        let down = MouseDownEvent { position: start, modifiers, button: MouseButton::Left, click_count: 1, first_mouse: false };
+        send(cx, down.to_platform_input());
+        send(cx, MouseMoveEvent { position: above, modifiers, pressed_button: Some(MouseButton::Left) }.to_platform_input());
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        let back = pane.read_with(cx, |p, _| p.scrolled_back());
+        assert!(back > 5, "scrolled back {back} lines");
+        let selected = pane.read_with(cx, |p, _| p.selection_text()).unwrap_or_default();
+        assert!(selected.lines().count() > 5, "{selected:?}");
+
+        send(cx, MouseUpEvent { position: above, modifiers, button: MouseButton::Left, click_count: 1 }.to_platform_input());
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(pane.read_with(cx, |p, _| p.scrolled_back()), back, "stopped with the button");
+    }
+
     /// The Windows console takes Shift+Enter as a whole Ctrl+J press, on
     /// which PowerShell (like Claude Code and Codex) starts a new line of the
     /// same command instead of running it.

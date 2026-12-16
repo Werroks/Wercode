@@ -324,6 +324,8 @@ pub struct Workspace {
     forwarding: bool,
     /// Zen mode: nothing but the tabs on screen.
     zen: Option<Zen>,
+    /// The card with what is new in this version is showing.
+    news: bool,
     state: State,
     /// Where `state` is saved; `None` keeps it in memory only.
     state_path: Option<PathBuf>,
@@ -344,6 +346,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // What is new is told once, in the first window after an update.
+        let version = env!("CARGO_PKG_VERSION");
+        let news = state_path.is_some() && state.updated_to(version) && !crate::whats_new::items().is_empty();
+        state.seen_version = Some(version.into());
         let project = root.map(|root| {
             state.touch_recent(&root);
             let layout = state.layouts.get(&root).cloned();
@@ -378,6 +384,7 @@ impl Workspace {
             closing: false,
             forwarding: false,
             zen: None,
+            news,
             state,
             state_path,
             save_task: None,
@@ -1375,6 +1382,63 @@ impl Workspace {
     }
 
     /// The note on how to leave zen mode, while it shows.
+    /// The card with what is new in this version, above the status bar.
+    fn render_news(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title = tf("What's new in Wercode {version}", &[("version", &env!("CARGO_PKG_VERSION"))]);
+        let items = crate::whats_new::items().into_iter().map(|item| {
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(div().flex_none().child("\u{2022}"))
+                .child(div().flex_1().min_w_0().child(item))
+        });
+        div().absolute().bottom(px(40.)).right(px(16.)).child(
+            v_flex()
+                .id("news")
+                .test_support()
+                .w(px(380.))
+                .p_3()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .text_sm()
+                .shadow_lg()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            Button::new("news-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .tooltip(t("Close"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.news = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .children(items)
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new("news-release").small().label(t("Release notes")).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                cx.open_url(&crate::whats_new::release_page());
+                                this.news = false;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                ),
+        )
+    }
+
     fn render_zen_note(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let text = match crate::keymap::label_for("workspace.toggle_zen", cx) {
@@ -2779,6 +2843,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(body))
             .children(status)
             .when(zen == Some(true), |d| d.child(self.render_zen_note(cx)))
+            .when(self.news && zen.is_none(), |d| d.child(self.render_news(cx)))
             .when(self.switcher_open, |d| d.child(self.render_switcher(cx)))
             .when_some(self.palette.clone(), |d, palette| d.child(self.render_palette(&palette, cx)))
             .when_some(self.finder.as_ref(), |d, finder| d.child(self.render_finder(finder, cx)))
@@ -4145,6 +4210,34 @@ three
         cx.update(|cx| area.update(cx, |_, cx| cx.emit(AreaEvent::LastShellExited)));
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()), "the window is still open");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// After an update the first window tells what is new, once; the first
+    /// start of a new install says nothing.
+    #[gpui_kit::test]
+    async fn what_is_new_is_told_once_after_an_update(cx: &mut TestAppContext) {
+        let f = open(cx, "news");
+        assert!(f.workspace.read_with(cx, |w, _| !w.news), "a first start");
+        assert_eq!(state::load_from(&f.state_path).seen_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+        // A state an older Wercode wrote: projects in it, no version.
+        let old = State { recent: vec![f.dir.join("one")], ..State::default() };
+        let path = f.state_path.clone();
+        let (window, updated) =
+            crate::test_window(cx, move |window, cx| cx.new(|cx| Workspace::new(None, old, Some(path), window, cx)));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("news").is_some());
+            window.click("news-close", cx);
+        })
+        .unwrap();
+        assert!(updated.read_with(cx, |w, _| !w.news), "closed");
+        let seen = state::load_from(&f.state_path);
+        let (_, again) = crate::test_window(cx, move |window, cx| {
+            cx.new(|cx| Workspace::new(None, seen, Some(f.state_path.clone()), window, cx))
+        });
+        assert!(again.read_with(cx, |w, _| !w.news), "told once");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

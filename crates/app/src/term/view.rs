@@ -31,6 +31,10 @@ use wercode_core::i18n::{t, tf};
 
 const PADDING: f32 = 8.0;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// How often the output scrolls under a selection dragged past an edge.
+const AUTOSCROLL_TICK: Duration = Duration::from_millis(50);
+/// The most lines it scrolls at a time, however far past the edge the pointer is.
+const AUTOSCROLL_MAX: i32 = 10;
 
 /// Where the grid was last painted, for turning pointer positions into cells.
 #[derive(Clone, Copy, Default)]
@@ -98,6 +102,11 @@ pub struct TerminalView {
     activity: Activity,
     /// A wait for the output to stop is running.
     watching_quiet: bool,
+    /// Where the pointer is while a selection is dragged past the top or the
+    /// bottom of the grid.
+    drag_out: Option<Point<Pixels>>,
+    /// The output is scrolling under such a selection.
+    autoscrolling: bool,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -202,6 +211,8 @@ impl TerminalView {
             marked_line: Rc::new(RefCell::new(None)),
             activity: Activity::default(),
             watching_quiet: false,
+            drag_out: None,
+            autoscrolling: false,
         }
     }
 
@@ -337,6 +348,91 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// The pointer moved anywhere in the window. A selection follows it even
+    /// out of the terminal; past the top or the bottom of the grid the output
+    /// scrolls under it until the pointer comes back or the button is let go.
+    fn drag_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if let Some(term) = &self.term
+            && let Some((row, col, right)) = self.cell_at(position)
+        {
+            term.select_update(row, col, right);
+            cx.notify();
+        }
+        self.drag_out = (self.past_edge(position) != 0).then_some(position);
+        if self.drag_out.is_none() || self.autoscrolling {
+            return;
+        }
+        self.autoscrolling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(going) = this.update(cx, |this, cx| this.autoscroll(cx)) else { return };
+                if !going {
+                    break;
+                }
+                cx.background_executor().timer(AUTOSCROLL_TICK).await;
+            }
+            let _ = this.update(cx, |this, _| this.autoscrolling = false);
+        })
+        .detach();
+    }
+
+    /// Lines the pointer is above (positive) or below (negative) the grid.
+    fn past_edge(&self, position: Point<Pixels>) -> i32 {
+        let m = self.metrics.get();
+        let Some(term) = &self.term else { return 0 };
+        if m.line_h <= px(0.) {
+            return 0;
+        }
+        let top = m.origin.y;
+        let bottom = top + m.line_h * term.size().1 as f32;
+        let lines = |distance: Pixels| ((distance / m.line_h).ceil() as i32).clamp(1, AUTOSCROLL_MAX);
+        if position.y < top {
+            lines(top - position.y)
+        } else if position.y >= bottom {
+            -lines(position.y - bottom + px(1.))
+        } else {
+            0
+        }
+    }
+
+    /// One step of scrolling under a selection dragged past an edge. False
+    /// once there is nothing more to do.
+    fn autoscroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(position) = self.drag_out.filter(|_| self.selecting) else { return false };
+        let Some(term) = self.term.clone() else { return false };
+        let lines = self.past_edge(position);
+        if lines == 0 {
+            return false;
+        }
+        term.scroll_lines(lines);
+        if let Some((row, col, right)) = self.cell_at(position) {
+            term.select_update(row, col, right);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The middle of a cell on screen, where a test points the mouse.
+    #[cfg(test)]
+    pub fn cell_center(&self, row: usize, col: usize) -> Point<Pixels> {
+        let m = self.metrics.get();
+        point(m.origin.x + m.cell_w * (col as f32 + 0.5), m.origin.y + m.line_h * (row as f32 + 0.5))
+    }
+
+    /// How many lines the output is scrolled back.
+    #[cfg(test)]
+    pub fn scrolled_back(&self) -> usize {
+        self.term.as_ref().map_or(0, |t| t.display_offset())
+    }
+
+    #[cfg(test)]
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.as_ref().and_then(|t| t.selection_text())
     }
 
     fn cell_at(&self, pos: Point<Pixels>) -> Option<(usize, usize, bool)> {
@@ -807,6 +903,7 @@ impl TerminalView {
             return;
         }
         self.selecting = false;
+        self.drag_out = None;
         let copy_on_select = cx.global::<AppState>().settings.copy_on_select;
         if copy_on_select {
             self.copy_selection(cx);
@@ -1206,6 +1303,16 @@ impl Render for TerminalView {
                 // Text from an input method comes in here; a key press the
                 // terminal handles itself never does.
                 window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                // A selection is dragged on wherever the pointer goes in the window.
+                let dragging = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.pressed_button == Some(MouseButton::Left)
+                        && dragging.read(cx).selecting
+                    {
+                        dragging.update(cx, |this, cx| this.drag_selection(event.position, cx));
+                    }
+                });
                 let Metrics { origin, cell_w, line_h, cursor: marked_at } = painted.metrics;
                 let frame = &painted.frame;
                 let cell_bounds = |row: usize, col: usize, span: usize| {

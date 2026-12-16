@@ -121,7 +121,8 @@ smaller VS Code.
 **Terminal**
 - Your own shell: PowerShell, cmd, Git Bash, WSL, bash, zsh, fish (found automatically)
 - Tabs you can rename and drag; up to four splits per tab
-- Find in the output, Ctrl+click on links and on `file:line` from compiler output
+- Find in the output, Ctrl+click on links and on `file:line` from compiler output, paths with
+  spaces in them included; a selection dragged past the top or the bottom scrolls the output
 - Tabs, splits and each terminal's folder come back after a restart; new tabs and splits
   start where the shell is, in any shell
 - Typing `exit` in the last terminal closes the window
@@ -169,7 +170,7 @@ smaller VS Code.
   press the new keys
 - Five colour schemes, plus your own (Settings → Colour scheme → **New Scheme…**); interface
   in English, Russian, German, Spanish and Chinese
-- Updates itself in the background
+- Updates itself in the background, and tells what is new once it has
 
 ## Download
 
@@ -272,10 +273,9 @@ and shells without showing them.
 
 ## Roadmap
 
-- Keep the language servers Wercode downloaded up to date
-- Vim mode, bookmarks and a minimap in the editor
 - Agents connected through the Agent Client Protocol, next to the ones in the terminal
 - Signed Windows and macOS builds
+- Packages for winget, Scoop, Homebrew and the AUR
 
 Ideas and bug reports are welcome in [Issues](https://github.com/Werroks/Wercode/issues).
 

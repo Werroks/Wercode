@@ -101,6 +101,10 @@ pub struct State {
     pub maximized: bool,
     /// Open tabs of each project, by its folder.
     pub layouts: BTreeMap<PathBuf, Layout>,
+    /// The version of Wercode that started last, so what is new in a version
+    /// is told once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_version: Option<String>,
 }
 
 impl Default for State {
@@ -113,11 +117,22 @@ impl Default for State {
             window: None,
             maximized: false,
             layouts: BTreeMap::new(),
+            seen_version: None,
         }
     }
 }
 
 impl State {
+    /// Whether Wercode was updated to `current` since it last started. A
+    /// state without a version was written by a Wercode older than this
+    /// question, unless nothing is in it: then this is the first start.
+    pub fn updated_to(&self, current: &str) -> bool {
+        match &self.seen_version {
+            Some(seen) => crate::update::is_newer(current, seen),
+            None => self.window.is_some() || !self.recent.is_empty(),
+        }
+    }
+
     /// Moves `path` to the front of the recent list.
     pub fn touch_recent(&mut self, path: &Path) {
         self.recent.retain(|p| p != path);
@@ -173,6 +188,18 @@ pub fn save(state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn news_are_told_after_an_update_and_not_on_the_first_start() {
+        let mut s = State::default();
+        assert!(!s.updated_to("0.8.0"), "first start");
+        s.recent.push(PathBuf::from("/home/me/project"));
+        assert!(s.updated_to("0.8.0"), "a Wercode from before the version was kept");
+        s.seen_version = Some("0.8.0".into());
+        assert!(!s.updated_to("0.8.0"), "told once");
+        assert!(s.updated_to("0.8.1"));
+        assert!(!s.updated_to("0.7.5"), "an older version put back");
+    }
 
     #[test]
     fn recent_list_dedupes_orders_and_caps() {

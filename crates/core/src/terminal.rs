@@ -422,6 +422,11 @@ impl Terminal {
         }
     }
 
+    /// How many lines the view is scrolled back from the bottom.
+    pub fn display_offset(&self) -> usize {
+        self.term.lock().map_or(0, |term| term.grid().display_offset())
+    }
+
     pub fn scroll_to_bottom(&self) {
         if let Ok(mut term) = self.term.lock() {
             term.scroll_display(Scroll::Bottom);

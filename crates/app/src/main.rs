@@ -16,6 +16,7 @@ mod settings;
 mod term;
 mod theme;
 mod update;
+mod whats_new;
 mod workspace;
 
 use std::path::PathBuf;

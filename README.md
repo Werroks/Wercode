@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Wercode: cargo run in the terminal, git merge stops on a conflict, Accept Both resolves it, cargo run shows both changes and the merge appears in the commit graph" width="900"><br>
-  <sub>A merge conflict, start to finish: run, merge, <b>Accept Both</b>, run again, commit.</sub>
+  <img src="docs/demo.gif" alt="Wercode: Claude Code adds a --fahrenheit flag in a terminal tab while main.rs is open in the next tab and changes as it writes; a blue dot on the agent's tab says it is done; All Changes shows the edit, one hunk is staged and then the rest, the git panel commits it, it appears in the commit graph and cargo run prints the temperature in Fahrenheit" width="900"><br>
+  <sub>An agent's change, start to finish: Claude Code writes, a <b>dot</b> says it is done, you read <b>All Changes</b>, stage, commit and run.</sub>
 </p>
 
 ---

@@ -1,8 +1,11 @@
-//! Picks the shell's working directory out of the raw PTY stream.
+//! Picks what the emulator ignores out of the raw PTY stream: the shell's
+//! working directory and a program's request for a notification.
 //!
-//! Shells announce it with `OSC 7 ; file://host/path` (most Unix shells, when
-//! set up) or `OSC 9 ; 9 ; path` (the Windows convention). The emulator ignores
-//! both, so the bytes are scanned here on their way to it.
+//! Shells announce the directory with `OSC 7 ; file://host/path` (most Unix
+//! shells, when set up) or `OSC 9 ; 9 ; path` (the Windows convention).
+//! Programs ask for a notification with `OSC 9 ; text` (iTerm2's way, which
+//! Codex uses) or `OSC 777 ; notify ; title ; body` (urxvt's, used by Ghostty
+//! and WezTerm). The bytes are scanned here on their way to the emulator.
 
 use std::path::PathBuf;
 
@@ -22,16 +25,24 @@ enum State {
 }
 
 #[derive(Default)]
-pub struct CwdScanner {
+pub struct OscScanner {
     state: State,
     payload: Vec<u8>,
 }
 
-impl CwdScanner {
-    /// Feeds a chunk of output. Returns the last directory announced in it.
-    /// Sequences may be split across chunks.
-    pub fn feed(&mut self, bytes: &[u8]) -> Option<PathBuf> {
-        let mut found = None;
+/// What one chunk of output announced.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The last working directory announced.
+    pub cwd: Option<PathBuf>,
+    /// A program asked for a notification.
+    pub notification: bool,
+}
+
+impl OscScanner {
+    /// Feeds a chunk of output. Sequences may be split across chunks.
+    pub fn feed(&mut self, bytes: &[u8]) -> Found {
+        let mut found = Found::default();
         for &b in bytes {
             match self.state {
                 State::Ground => {
@@ -51,7 +62,7 @@ impl CwdScanner {
                 }
                 State::Osc => match b {
                     0x07 => {
-                        found = parse(&self.payload).or(found);
+                        parse(&self.payload, &mut found);
                         self.state = State::Ground;
                     }
                     0x1b => self.state = State::OscEscape,
@@ -63,7 +74,7 @@ impl CwdScanner {
                 },
                 State::OscEscape => {
                     if b == b'\\' {
-                        found = parse(&self.payload).or(found);
+                        parse(&self.payload, &mut found);
                     }
                     self.state = State::Ground;
                 }
@@ -73,10 +84,29 @@ impl CwdScanner {
     }
 }
 
-fn parse(payload: &[u8]) -> Option<PathBuf> {
-    let text = std::str::from_utf8(payload).ok()?;
+fn parse(payload: &[u8], found: &mut Found) {
+    let Ok(text) = std::str::from_utf8(payload) else { return };
+    if is_notification(text) {
+        found.notification = true;
+    } else if let Some(dir) = directory(text) {
+        found.cwd = Some(dir);
+    }
+}
+
+/// `9;text`, unless the text is one of ConEmu's numbered commands (`9;9;path`
+/// for the directory, `9;4;state;progress` for progress), or `777;notify;…`.
+fn is_notification(text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix("9;") {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let numbered = digits > 0 && matches!(rest.as_bytes().get(digits), None | Some(b';'));
+        return !numbered && !rest.is_empty();
+    }
+    text.starts_with("777;notify;")
+}
+
+fn directory(text: &str) -> Option<PathBuf> {
     if let Some(path) = text.strip_prefix("9;9;") {
-        let path = path.trim_matches('"');
+        let path = path.trim().trim_matches('"');
         return (!path.is_empty()).then(|| PathBuf::from(path));
     }
     let url = text.strip_prefix("7;")?;
@@ -152,28 +182,63 @@ impl Win32InputScanner {
 mod tests {
     use super::*;
 
+    fn cwd(s: &mut OscScanner, bytes: &[u8]) -> Option<PathBuf> {
+        let found = s.feed(bytes);
+        assert!(!found.notification);
+        found.cwd
+    }
+
     #[test]
     fn windows_style() {
-        let mut s = CwdScanner::default();
-        let got = s.feed(b"text\x1b]9;9;C:\\Users\\me\\proj\x07PS> ");
+        let mut s = OscScanner::default();
+        let got = cwd(&mut s, b"text\x1b]9;9;C:\\Users\\me\\proj\x07PS> ");
         assert_eq!(got, Some(PathBuf::from("C:\\Users\\me\\proj")));
     }
 
     #[test]
     fn osc7_with_escapes_and_st_terminator() {
-        let mut s = CwdScanner::default();
-        let got = s.feed(b"\x1b]7;file://host/home/me/my%20dir\x1b\\$ ");
+        let mut s = OscScanner::default();
+        let got = cwd(&mut s, b"\x1b]7;file://host/home/me/my%20dir\x1b\\$ ");
         assert_eq!(got, Some(PathBuf::from("/home/me/my dir")));
-        let got = s.feed(b"\x1b]7;file:///C:/Users/me\x07");
+        let got = cwd(&mut s, b"\x1b]7;file:///C:/Users/me\x07");
         assert_eq!(got, Some(PathBuf::from("C:/Users/me")));
     }
 
     #[test]
     fn split_across_chunks_and_other_osc_ignored() {
-        let mut s = CwdScanner::default();
-        assert_eq!(s.feed(b"\x1b]0;window title\x07\x1b]9;9;D:\\wo"), None);
-        assert_eq!(s.feed(b"rk\x07"), Some(PathBuf::from("D:\\work")));
-        assert_eq!(s.feed(b"\x1b[31mred\x1b[0m"), None);
+        let mut s = OscScanner::default();
+        assert_eq!(cwd(&mut s, b"\x1b]0;window title\x07\x1b]9;9;D:\\wo"), None);
+        assert_eq!(cwd(&mut s, b"rk\x07"), Some(PathBuf::from("D:\\work")));
+        assert_eq!(cwd(&mut s, b"\x1b[31mred\x1b[0m"), None);
+    }
+
+    /// Git Bash's `pwd -W` ends the path with a line break; a shell where
+    /// it fails reports nothing, and that is not a notification either.
+    #[test]
+    fn a_line_break_after_the_path_is_dropped() {
+        let mut s = OscScanner::default();
+        let got = cwd(&mut s, b"\x1b]9;9;C:/Users/me/my dir\n\x07");
+        assert_eq!(got, Some(PathBuf::from("C:/Users/me/my dir")));
+        assert_eq!(cwd(&mut s, b"\x1b]9;9;\x07"), None);
+    }
+
+    /// Codex and others ask for a notification; ConEmu's numbered commands
+    /// (progress, the directory) are not one.
+    #[test]
+    fn notifications() {
+        let mut s = OscScanner::default();
+        let asks = |s: &mut OscScanner, bytes: &[u8]| s.feed(bytes).notification;
+        assert!(asks(&mut s, b"\x1b]9;Codex wants your approval\x07"));
+        assert!(asks(&mut s, b"\x1b]9;3 tests failed\x1b\\"));
+        assert!(asks(&mut s, b"\x1b]777;notify;Claude;Done\x07"));
+        assert!(!asks(&mut s, b"\x1b]777;noti"), "not finished yet");
+        assert!(asks(&mut s, b"fy;t;b\x07"), "split across chunks");
+        assert!(!asks(&mut s, b"\x1b]9;4;1;50\x07"), "progress");
+        assert!(!asks(&mut s, b"\x1b]9;12\x07"));
+        assert!(!asks(&mut s, b"\x1b]9;\x07"), "nothing to say");
+        assert!(!asks(&mut s, b"\x1b]0;title\x07\x1b]777;preexec\x07"));
+        let found = s.feed(b"\x1b]9;9;C:\\work\x07\x1b]9;done\x07");
+        assert_eq!(found, Found { cwd: Some(PathBuf::from("C:\\work")), notification: true });
     }
 
     #[test]

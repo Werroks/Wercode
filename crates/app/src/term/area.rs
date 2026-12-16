@@ -3,7 +3,7 @@
 //! settings ask for it, files sit above and the terminals in a panel below.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,6 +31,11 @@ use crate::theme::AppState;
 use wercode_core::i18n::{t, tf, tn};
 
 const TAB_BAR_HEIGHT: f32 = 36.0;
+
+/// The mark on a tab whose terminal wants to be looked at.
+fn attention_mark(color: Hsla) -> Div {
+    div().flex_none().size(px(8.)).rounded_full().bg(color)
+}
 /// Thickness of the strip between two panes that can be grabbed.
 const DIVIDER: f32 = 5.0;
 /// Neither side of a split may shrink below this share.
@@ -346,6 +351,9 @@ pub struct TerminalArea {
     recent: Vec<usize>,
     /// The list of tabs Ctrl+Tab shows.
     switcher: Option<TabSwitcher>,
+    /// Terminals out of sight that asked to be looked at (an agent waiting,
+    /// a long command finished); their tabs carry a mark until shown.
+    attention: HashSet<EntityId>,
 }
 
 /// The list of tabs Ctrl+Tab shows, the one used last at the top.
@@ -425,6 +433,7 @@ impl TerminalArea {
             beside_dragging: None,
             recent: Vec::new(),
             switcher: None,
+            attention: HashSet::new(),
         };
         if let Some(layout) = layout {
             this.restore(layout, window, cx);
@@ -469,6 +478,9 @@ impl TerminalArea {
             if tab.is_terminal() {
                 self.last_terminal = Some(tab.id);
                 self.terminal_hidden = false;
+                for pane in tab.panes() {
+                    self.attention.remove(&pane.entity_id());
+                }
             } else {
                 self.last_file = Some(tab.id);
             }
@@ -1138,9 +1150,39 @@ impl TerminalArea {
             TerminalViewEvent::OpenPath { path, line, col } => {
                 this.open_path(path.clone(), *line, *col, window, cx)
             }
+            TerminalViewEvent::Attention => this.ask_attention(pane.entity_id(), window, cx),
         });
         self.subscriptions.insert(pane.entity_id(), subscription);
         pane
+    }
+
+    /// A terminal wants to be looked at. Its tab gets a mark unless it is on
+    /// screen; a window in the background asks the system to point at it
+    /// (the taskbar button flashes, the Dock icon bounces).
+    fn ask_attention(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            window.request_attention();
+        }
+        if !self.in_view(id, cx) && self.attention.insert(id) {
+            cx.notify();
+        }
+    }
+
+    /// Whether the terminal `id` is on screen.
+    fn in_view(&self, id: EntityId, cx: &App) -> bool {
+        let Some(index) = self.tabs.iter().position(|t| t.panes().iter().any(|p| p.entity_id() == id)) else {
+            return false;
+        };
+        if Self::docked(cx) {
+            !self.terminal_hidden && self.shown(true) == Some(index)
+        } else {
+            self.active == index
+        }
+    }
+
+    /// Whether a terminal in `tab` wants to be looked at.
+    fn wants_attention(&self, tab: &Tab) -> bool {
+        tab.panes().iter().any(|p| self.attention.contains(&p.entity_id()))
     }
 
     /// Whether `id` is the one terminal, with no other tab beside it.
@@ -1383,6 +1425,7 @@ impl TerminalArea {
             return;
         };
         self.subscriptions.remove(&id);
+        self.attention.remove(&id);
         let tab = self.tabs.remove(index);
         let name = tab.name.clone();
         let Body::Terminals { root, active } = tab.body else { return };
@@ -1669,8 +1712,15 @@ impl TerminalArea {
 
     fn render_switcher(&self, switcher: &TabSwitcher, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, popover, foreground, muted, active_bg, hover_bg) =
-            (theme.border, theme.popover, theme.popover_foreground, theme.muted_foreground, theme.list_active, theme.list_hover);
+        let (border, popover, foreground, muted, active_bg, hover_bg, accent) = (
+            theme.border,
+            theme.popover,
+            theme.popover_foreground,
+            theme.muted_foreground,
+            theme.list_active,
+            theme.list_hover,
+            theme.primary,
+        );
         let rows: Vec<AnyElement> = switcher
             .order
             .iter()
@@ -1680,6 +1730,7 @@ impl TerminalArea {
                 let (label, picture, unsaved) = Self::look(tab, cx);
                 let picture = picture.or_else(|| crate::assets::file_icon("console"));
                 let place = self.place_of(tab, cx);
+                let attention = self.wants_attention(tab);
                 Some(
                     h_flex()
                         .id(("tab-switcher-row", row))
@@ -1701,6 +1752,7 @@ impl TerminalArea {
                         .when_some(picture, |d, picture| d.child(img(picture).flex_none().size(px(16.))))
                         .child(div().flex_none().max_w(px(260.)).truncate().child(label))
                         .when(unsaved, |d| d.child(div().flex_none().size(px(7.)).rounded_full().bg(foreground)))
+                        .when(attention, |d| d.child(attention_mark(accent)))
                         .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(place))
                         .into_any_element(),
                 )
@@ -1765,12 +1817,13 @@ impl TerminalArea {
         let shown_id = shown.and_then(|index| self.tabs.get(index)).map(|tab| tab.id);
         let has_files = self.shown(false).is_some();
         let theme = cx.theme();
-        let (border, muted, foreground, active_bg, hover_bg) = (
+        let (border, muted, foreground, active_bg, hover_bg, accent) = (
             theme.border,
             theme.muted_foreground,
             theme.foreground,
             theme.tab_active,
             theme.secondary_hover,
+            theme.primary,
         );
 
         let in_group = |tab: &Tab| match group {
@@ -1784,6 +1837,7 @@ impl TerminalArea {
             let (label, picture, unsaved) = Self::look(tab, cx);
             let panes = tab.panes().len();
             let terminal = tab.is_terminal();
+            let attention = self.wants_attention(tab);
             let renaming = self.renaming.as_ref().filter(|r| r.tab == tab_id).map(|r| r.input.clone());
             let dragged = DraggedTab { id: tab_id, label: label.clone() };
             h_flex()
@@ -1835,6 +1889,7 @@ impl TerminalArea {
                 })
                 // A dot marks edits that are not on disk yet.
                 .when(unsaved, |d| d.child(div().flex_none().size(px(7.)).rounded_full().bg(foreground)))
+                .when(attention, |d| d.child(attention_mark(accent).id(("attention", tab_id)).test_support()))
                 .when(panes > 1, |d| d.child(div().flex_none().text_xs().text_color(muted).child(format!("{panes}"))))
                 .child(
                     div()
@@ -3156,6 +3211,47 @@ two
         exit(cx);
         wait_until(cx, "the window to be told", |_| ended.get());
         assert_eq!(shape(cx, &area), (1, 0, 1), "the window closes it, not the tabs");
+    }
+
+    /// A terminal out of sight that rings the bell, or goes quiet after
+    /// working a while, gets a mark on its tab until the tab is shown.
+    #[gpui_kit::test]
+    async fn a_terminal_out_of_sight_gets_a_mark_when_it_wants_attention(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        let (window, area) = open(cx);
+        let first = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        let marked = |cx: &mut TestAppContext| area.read_with(cx, |a, _| a.wants_attention(&a.tabs[0]));
+        wait_for_prompt(cx, &first);
+        press(cx, window, &["ctrl-shift-t"]);
+        assert!(!marked(cx));
+
+        let bell = if cfg!(windows) { "Write-Host -NoNewline ([char]7)" } else { "printf '\\a'" };
+        first.read_with(cx, |p, _| p.run(bell));
+        wait_until(cx, "the bell to mark the tab", |cx| marked(cx));
+        press(cx, window, &["ctrl-pageup"]);
+        assert!(!marked(cx), "shown, so seen");
+
+        // Output that goes on for a while and stops: a command or an agent is done.
+        press(cx, window, &["ctrl-pagedown"]);
+        let screen = |cx: &mut TestAppContext| first.read_with(cx, |p, _| p.screen_text());
+        for step in 0..5 {
+            let word = format!("wercode-step-{step}");
+            first.read_with(cx, |p, _| p.run(&format!("echo {word}")));
+            wait_until(cx, "the command's output", |cx| screen(cx).matches(&word).count() >= 2);
+            cx.executor().advance_clock(Duration::from_secs(1));
+        }
+        cx.run_until_parked();
+        assert!(!marked(cx), "still working");
+        cx.executor().advance_clock(wercode_core::activity::QUIET);
+        cx.run_until_parked();
+        assert!(marked(cx), "quiet after working");
+        // The first tab (id 1) shows the mark.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("attention", 1usize)).is_some());
+        })
+        .unwrap();
     }
 
     /// The Windows console takes Shift+Enter as a whole Ctrl+J press, on

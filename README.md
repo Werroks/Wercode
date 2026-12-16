@@ -114,12 +114,17 @@ smaller VS Code.
 - **Pasting a screenshot** (Ctrl+V on Windows, Cmd+V on macOS, Ctrl+Shift+V on Linux) saves it
   and hands the agent its path, which Claude Code and Codex attach as `[Image #1]`. Image files
   dragged onto the terminal work the same way
+- **A dot on the tab when an agent is done:** a terminal out of sight that worked a while and
+  went quiet, rang the bell or asked for a notification gets a blue dot until you look at it. With
+  the window in the background, its taskbar button flashes (the Dock icon bounces on macOS)
 
 **Terminal**
 - Your own shell: PowerShell, cmd, Git Bash, WSL, bash, zsh, fish (found automatically)
 - Tabs you can rename and drag; up to four splits per tab
 - Find in the output, Ctrl+click on links and on `file:line` from compiler output
-- Tabs, splits and each terminal's folder come back after a restart
+- Tabs, splits and each terminal's folder come back after a restart; new tabs and splits
+  start where the shell is, in any shell
+- Typing `exit` in the last terminal closes the window
 - Tasks: the scripts of `package.json`, Cargo and Go commands, `Makefile` targets and `justfile`
   recipes in one list (Ctrl+Shift+X); the chosen one runs in a new terminal tab
 

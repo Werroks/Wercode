@@ -46,6 +46,31 @@ pub fn has_children(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// The working directory of process `pid`, as the system knows it.
+#[cfg(target_os = "linux")]
+pub fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// The working directory of process `pid`, as the system knows it.
+#[cfg(target_os = "macos")]
+pub fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: a struct of plain numbers and characters, for which zero is a value.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: the buffer is one whole `proc_vnodepathinfo`, and its size is the one given.
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) };
+    if got != size {
+        return None;
+    }
+    let path: Vec<u8> =
+        info.pvi_cdir.vip_path.as_flattened().iter().map(|&c| c as u8).take_while(|&b| b != 0).collect();
+    (!path.is_empty()).then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+}
+
 /// Who reads the keys typed into a terminal on Windows, as far as a new line
 /// (Shift+Enter) goes. The programs disagree on what a new line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,5 +319,14 @@ mod tests {
         let _ = child.wait();
         assert!(line.unwrap_or_default().contains("wercode-marker"));
         assert!(programs.iter().any(|(_, name)| name == "cmd"), "{programs:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_system_knows_where_a_process_is() {
+        let here = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let said = cwd_of(std::process::id()).expect("a directory");
+        assert_eq!(std::fs::canonicalize(said).unwrap(), here);
+        assert_eq!(cwd_of(u32::MAX), None);
     }
 }

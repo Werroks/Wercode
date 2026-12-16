@@ -31,7 +31,9 @@ pub enum TermEvent {
     /// Screen content changed; repaint.
     Wakeup,
     Title(String),
-    Bell,
+    /// The program rang the bell or asked for a notification (OSC 9, OSC 777):
+    /// an agent waiting for an answer, a long command that finished.
+    Attention,
     /// The program asked to put text on the clipboard (OSC 52).
     ClipboardStore(String),
     /// The shell reported its working directory (shell integration).
@@ -143,7 +145,7 @@ impl EventListener for Listener {
                 }
             }
             AEvent::Title(t) => (self.notify)(TermEvent::Title(t)),
-            AEvent::Bell => (self.notify)(TermEvent::Bell),
+            AEvent::Bell => (self.notify)(TermEvent::Attention),
             AEvent::ClipboardStore(_, text) => (self.notify)(TermEvent::ClipboardStore(text)),
             AEvent::Wakeup => (self.notify)(TermEvent::Wakeup),
             _ => {}
@@ -193,6 +195,9 @@ impl Terminal {
         cmd.env("TERM_PROGRAM", "wercode");
         // Replaces the version of an editor whose terminal started Wercode.
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        for (name, value) in &opts.shell.env {
+            cmd.env(name, value);
+        }
 
         let mut child = pair
             .slave
@@ -222,7 +227,7 @@ impl Terminal {
                 .name("pty-reader".into())
                 .spawn(move || {
                     let mut parser: ansi::Processor = ansi::Processor::new();
-                    let mut osc = crate::osc::CwdScanner::default();
+                    let mut osc = crate::osc::OscScanner::default();
                     let mut win32 = crate::osc::Win32InputScanner::default();
                     let mut buf = vec![0u8; 64 * 1024];
                     loop {
@@ -235,11 +240,15 @@ impl Terminal {
                                 if let Some(on) = win32.feed(&buf[..n]) {
                                     win32_input.store(on, Ordering::Release);
                                 }
-                                if let Some(dir) = osc.feed(&buf[..n]) {
+                                let found = osc.feed(&buf[..n]);
+                                if let Some(dir) = found.cwd {
                                     if let Ok(mut cwd) = cwd.lock() {
                                         *cwd = Some(dir.clone());
                                     }
                                     notify(TermEvent::Cwd(dir));
+                                }
+                                if found.notification {
+                                    notify(TermEvent::Attention);
                                 }
                                 notify(TermEvent::Wakeup);
                             }
@@ -345,10 +354,8 @@ impl Terminal {
     /// The shell's working directory: what the OS says where that is cheap to
     /// ask, else what shell integration last reported, else where it started.
     pub fn cwd(&self) -> Option<PathBuf> {
-        #[cfg(target_os = "linux")]
-        if let Some(dir) =
-            self.pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
-        {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(dir) = self.pid.and_then(crate::process::cwd_of) {
             return Some(dir);
         }
         self.cwd.lock().ok().and_then(|c| c.clone())
@@ -655,14 +662,10 @@ mod tests {
         assert_eq!((f.cols, f.rows), (100, 30));
     }
 
-    /// With shell integration the shell tells us where it is after `cd`.
+    /// Starts `shell`, waits for its first report of where it is, types the
+    /// `cd` line `cd` makes for the temp folder and waits for that report.
     #[cfg(windows)]
-    #[test]
-    fn powershell_reports_its_directory() {
-        let shell = crate::shell::with_integration(crate::shell::resolve("auto", &[]));
-        if !shell.args.iter().any(|a| a == "-NoExit") {
-            return; // No PowerShell on this machine.
-        }
+    fn reports_its_directory(shell: crate::shell::Shell, cd: impl Fn(&str) -> String) {
         let target = std::env::temp_dir();
         let target = std::fs::canonicalize(&target).unwrap_or(target);
         let (tx, rx) = mpsc::channel();
@@ -677,27 +680,38 @@ mod tests {
             std::fs::canonicalize(a).map(|a| a == target).unwrap_or(false)
         };
         let deadline = Instant::now() + Duration::from_secs(90);
+        // The report must not ring the bell: that would mark the tab at every prompt.
+        let next = || {
+            let event = rx.recv_timeout(Duration::from_millis(200));
+            assert!(!matches!(event, Ok(TermEvent::Attention)), "the prompt rang the bell");
+            event
+        };
 
         // The first report comes with the first prompt. Typing before it can
         // lose the keys on a slow machine: the shell is still starting.
         let mut ready = false;
         while Instant::now() < deadline && !ready {
-            ready = matches!(rx.recv_timeout(Duration::from_millis(200)), Ok(TermEvent::Cwd(_)));
+            ready = matches!(next(), Ok(TermEvent::Cwd(_)));
         }
-        assert!(ready, "the shell never showed a prompt");
+        let palette = crate::theme::load("black").terminal;
+        assert!(ready, "the shell never showed a prompt; screen was:\n{}", text(&term.frame(&palette)));
 
         // Typed without the `\\?\` prefix `canonicalize` adds: nobody types it.
         let typed = target.display().to_string();
         let typed = typed.strip_prefix(r"\\?\").unwrap_or(&typed);
-        term.write(format!("cd '{typed}'\r").as_bytes());
+        term.write(cd(typed).as_bytes());
 
         let mut seen = false;
         while Instant::now() < deadline && !seen {
-            if let Ok(TermEvent::Cwd(dir)) = rx.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(TermEvent::Cwd(dir)) = next() {
                 seen = same(&dir);
             }
         }
-        let palette = crate::theme::load("black").terminal;
+        // And the prompt after it.
+        let quiet = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < quiet {
+            let _ = next();
+        }
         assert!(
             seen,
             "no directory report; last known: {:?}; screen was:\n{}",
@@ -705,5 +719,54 @@ mod tests {
             text(&term.frame(&palette))
         );
         assert!(term.cwd().is_some_and(|d| same(&d)));
+    }
+
+    /// With shell integration the shell tells us where it is after `cd`.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_reports_its_directory() {
+        let shell = crate::shell::with_integration(crate::shell::resolve("auto", &[]));
+        if !shell.args.iter().any(|a| a == "-NoExit") {
+            return; // No PowerShell on this machine.
+        }
+        reports_its_directory(shell, |dir| format!("cd '{dir}'\r"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_reports_its_directory() {
+        let program = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| "cmd.exe".into());
+        let shell = crate::shell::with_integration(crate::shell::Shell { program, ..Default::default() });
+        reports_its_directory(shell, |dir| format!("cd /d \"{dir}\"\r"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_reports_its_directory() {
+        let Some(program) = std::env::var_os("ProgramFiles")
+            .map(|dir| PathBuf::from(dir).join("Git").join("bin").join("bash.exe"))
+            .filter(|p| p.is_file())
+        else {
+            return; // No Git for Windows on this machine.
+        };
+        let shell = crate::shell::with_integration(crate::shell::Shell { program, ..Default::default() });
+        reports_its_directory(shell, |dir| format!("cd '{}'\r", dir.replace('\\', "/")));
+    }
+
+    /// On macOS and Linux the system says where a shell is: no integration needed.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_system_says_where_the_shell_is() {
+        let target = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let shell = crate::shell::Shell { program: "/bin/sh".into(), ..Default::default() };
+        let term = Terminal::spawn(SpawnOptions { shell, cwd: None, cols: 80, rows: 24, scrollback: 100 }, |_| {})
+            .unwrap();
+        term.write(format!("cd '{}'\r", target.display()).as_bytes());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let there = || term.cwd().and_then(|d| std::fs::canonicalize(d).ok()) == Some(target.clone());
+        while Instant::now() < deadline && !there() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(there(), "the shell is in {:?}", term.cwd());
     }
 }

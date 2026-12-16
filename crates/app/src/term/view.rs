@@ -15,6 +15,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use wercode_core::activity::{Activity, Quiet};
 use wercode_core::terminal::{
     CursorKind, Frame, FrameCell, SelectKind, SpawnOptions, TermEvent, Terminal,
 };
@@ -47,6 +48,9 @@ pub enum TerminalViewEvent {
     Exited(Option<u32>),
     /// The user clicked a file path in the output.
     OpenPath { path: PathBuf, line: Option<u32>, col: Option<u32> },
+    /// The program wants to be looked at: it rang the bell, asked for a
+    /// notification, or went quiet after working a while.
+    Attention,
 }
 
 /// The field for finding text in the output.
@@ -90,6 +94,10 @@ pub struct TerminalView {
     marked: Option<String>,
     /// `marked` as last drawn, for placing the input method's window.
     marked_line: Rc<RefCell<Option<ShapedLine>>>,
+    /// When the output last went on and stopped.
+    activity: Activity,
+    /// A wait for the output to stop is running.
+    watching_quiet: bool,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -192,6 +200,8 @@ impl TerminalView {
             chosen_shell: chosen,
             marked: None,
             marked_line: Rc::new(RefCell::new(None)),
+            activity: Activity::default(),
+            watching_quiet: false,
         }
     }
 
@@ -274,6 +284,8 @@ impl TerminalView {
         match event {
             TermEvent::Wakeup => {
                 self.dirty.store(false, Ordering::Release);
+                self.activity.output(cx.background_executor().now());
+                self.watch_for_quiet(cx);
                 cx.notify();
             }
             TermEvent::Title(t) => {
@@ -281,7 +293,7 @@ impl TerminalView {
                 cx.emit(TerminalViewEvent::TitleChanged);
                 cx.notify();
             }
-            TermEvent::Bell => {}
+            TermEvent::Attention => cx.emit(TerminalViewEvent::Attention),
             TermEvent::ClipboardStore(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -295,6 +307,36 @@ impl TerminalView {
                 cx.notify();
             }
         }
+    }
+
+    /// Waits for the output to stop, and asks to be looked at if it stops
+    /// after going on long enough to be work.
+    fn watch_for_quiet(&mut self, cx: &mut Context<Self>) {
+        if self.watching_quiet {
+            return;
+        }
+        self.watching_quiet = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(quiet) = this.update(cx, |this, cx| this.activity.check(cx.background_executor().now()))
+                else {
+                    return;
+                };
+                match quiet {
+                    Quiet::Wait(left) => cx.background_executor().timer(left).await,
+                    Quiet::Finished | Quiet::Nothing => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.watching_quiet = false;
+                            if quiet == Quiet::Finished && this.exit_code.is_none() {
+                                cx.emit(TerminalViewEvent::Attention);
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     fn cell_at(&self, pos: Point<Pixels>) -> Option<(usize, usize, bool)> {

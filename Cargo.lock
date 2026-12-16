@@ -8382,6 +8382,7 @@ dependencies = [
  "flate2",
  "ignore",
  "image",
+ "libc",
  "notify 8.2.2",
  "portable-pty",
  "regex",

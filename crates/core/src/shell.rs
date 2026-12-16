@@ -3,17 +3,22 @@
 use std::path::{Path, PathBuf};
 use crate::i18n::t;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Shell {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Environment variables set for the shell on top of Wercode's own.
+    pub env: Vec<(String, String)>,
 }
 
 impl Shell {
+    fn stem(&self) -> String {
+        self.program.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    }
+
     /// True for PowerShell, the one built into Windows or the new one.
     pub fn is_powershell(&self) -> bool {
-        let stem = self.program.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        stem == "pwsh" || stem == "powershell"
+        matches!(self.stem().as_str(), "pwsh" | "powershell")
     }
 }
 
@@ -49,7 +54,7 @@ pub fn resolve(setting: &str, extra_args: &[String]) -> Shell {
         } else {
             find_in_path(setting).unwrap_or_else(|| p.to_path_buf())
         };
-        return Shell { program, args: extra_args.to_vec() };
+        return Shell { program, args: extra_args.to_vec(), ..Shell::default() };
     }
     let mut shell = auto();
     shell.args.extend(extra_args.iter().cloned());
@@ -106,6 +111,9 @@ if ($l.Provider.Name -eq 'FileSystem') { \
 
 /// Adds what the shell needs to report its working directory, when we know
 /// how to ask and the user has not given the shell a command of their own.
+/// On macOS and Linux the system says where any shell is, so only Windows
+/// shells are asked: PowerShell through its prompt function, cmd through
+/// `PROMPT` and Git Bash through `PROMPT_COMMAND`.
 pub fn with_integration(mut shell: Shell) -> Shell {
     let is_powershell = shell.is_powershell();
     let has_command = shell.args.iter().any(|a| {
@@ -116,20 +124,47 @@ pub fn with_integration(mut shell: Shell) -> Shell {
     if is_powershell && !has_command {
         shell.args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INTEGRATION.into()]);
     }
+    if cfg!(windows) {
+        let own = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        match shell.stem().as_str() {
+            "cmd" => shell.env.push(("PROMPT".into(), cmd_prompt(own("PROMPT")))),
+            "bash" | "sh" => shell.env.push(("PROMPT_COMMAND".into(), bash_prompt_command(own("PROMPT_COMMAND")))),
+            _ => {}
+        }
+    }
     shell
+}
+
+/// cmd's prompt with the directory announced in front of it (OSC 9;9, `$P`
+/// being the directory), as Windows Terminal suggests: the user's own prompt
+/// after it, or cmd's usual one.
+fn cmd_prompt(own: Option<String>) -> String {
+    format!("$E]9;9;$P$E\\{}", own.as_deref().unwrap_or("$P$G"))
+}
+
+/// Run by bash before each prompt: announces the directory. Git Bash's
+/// `$PWD` is its own kind of path (`/tmp` is the Windows temp folder);
+/// `pwd -W`, built into it, gives the Windows one without starting a process.
+/// The line break it ends with is dropped where the report is read.
+fn bash_prompt_command(own: Option<String>) -> String {
+    const ANNOUNCE: &str = r#"printf '\e]9;9;'; pwd -W 2>/dev/null; printf '\a'"#;
+    match own {
+        Some(own) => format!("{ANNOUNCE}; {own}"),
+        None => ANNOUNCE.into(),
+    }
 }
 
 #[cfg(windows)]
 fn auto() -> Shell {
     for name in ["pwsh.exe", "powershell.exe"] {
         if let Some(program) = find_in_path(name) {
-            return Shell { program, args: vec!["-NoLogo".into()] };
+            return Shell { program, args: vec!["-NoLogo".into()], ..Shell::default() };
         }
     }
     let cmd = std::env::var_os("ComSpec")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("cmd.exe"));
-    Shell { program: cmd, args: Vec::new() }
+    Shell { program: cmd, ..Shell::default() }
 }
 
 #[cfg(not(windows))]
@@ -138,7 +173,7 @@ fn auto() -> Shell {
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("/bin/sh"));
-    Shell { program, args: vec!["-l".into()] }
+    Shell { program, args: vec!["-l".into()], ..Shell::default() }
 }
 
 #[cfg(test)]
@@ -182,8 +217,26 @@ mod tests {
     }
 
     #[test]
+    fn cmd_and_bash_announce_their_directory_before_the_users_prompt() {
+        assert_eq!(cmd_prompt(None), r"$E]9;9;$P$E\$P$G");
+        assert_eq!(cmd_prompt(Some("$T $P$G".into())), r"$E]9;9;$P$E\$T $P$G");
+        let announce = r#"printf '\e]9;9;'; pwd -W 2>/dev/null; printf '\a'"#;
+        assert_eq!(bash_prompt_command(None), announce);
+        assert_eq!(bash_prompt_command(Some("history -a".into())), format!("{announce}; history -a"));
+        let shell = |program: &str| with_integration(Shell { program: PathBuf::from(program), ..Shell::default() });
+        let names = |shell: Shell| shell.env.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        if cfg!(windows) {
+            assert_eq!(names(shell(r"C:\Windows\System32\cmd.exe")), ["PROMPT"]);
+            assert_eq!(names(shell(r"C:\Program Files\Git\bin\bash.exe")), ["PROMPT_COMMAND"]);
+        } else {
+            assert!(names(shell("/bin/bash")).is_empty(), "the system says where it is");
+        }
+        assert!(names(shell("pwsh")).is_empty());
+    }
+
+    #[test]
     fn powershell_is_told_by_its_program() {
-        let shell = |program: &str| Shell { program: PathBuf::from(program), args: Vec::new() };
+        let shell = |program: &str| Shell { program: PathBuf::from(program), ..Shell::default() };
         assert!(shell("PowerShell.EXE").is_powershell());
         assert!(shell("/usr/bin/pwsh").is_powershell());
         assert!(!shell("/bin/zsh").is_powershell());

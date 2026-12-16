@@ -205,6 +205,9 @@ pub enum AreaEvent {
     GitChanged,
     /// A file is to be chosen to show beside the one showing.
     PickBeside(Axis),
+    /// The shell of the only terminal ended with `exit`, and nothing else was
+    /// open: the window is done.
+    LastShellExited,
 }
 
 struct Tab {
@@ -1124,8 +1127,12 @@ impl TerminalArea {
         let pane = cx.new(|cx| TerminalView::with_shell(Some(cwd), shell, cx));
         let subscription = cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
             TerminalViewEvent::TitleChanged => cx.notify(),
-            // A shell that ended normally (`exit`) takes its pane with it. After
-            // a failure the pane stays, so the reason remains readable.
+            // A shell that ended normally (`exit`) takes its pane with it, and
+            // the last one the window. After a failure the pane stays, so the
+            // reason remains readable.
+            TerminalViewEvent::Exited(Some(0)) if this.only_pane_is(pane.entity_id()) => {
+                cx.emit(AreaEvent::LastShellExited)
+            }
             TerminalViewEvent::Exited(Some(0)) => this.remove_pane(pane.entity_id(), window, cx),
             TerminalViewEvent::Exited(_) => cx.notify(),
             TerminalViewEvent::OpenPath { path, line, col } => {
@@ -1134,6 +1141,11 @@ impl TerminalArea {
         });
         self.subscriptions.insert(pane.entity_id(), subscription);
         pane
+    }
+
+    /// Whether `id` is the one terminal, with no other tab beside it.
+    fn only_pane_is(&self, id: EntityId) -> bool {
+        matches!(self.tabs.as_slice(), [tab] if tab.panes().iter().map(|p| p.entity_id()).eq([id]))
     }
 
     fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3098,6 +3110,52 @@ two
             assert!(std::time::Instant::now() < deadline, "{what} never happened");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// Waits for the shell in `pane` to be ready for a command.
+    fn wait_for_prompt(cx: &mut TestAppContext, pane: &Entity<super::TerminalView>) {
+        let screen = |cx: &mut TestAppContext| pane.read_with(cx, |p, _| p.screen_text().replace('\0', ""));
+        if cfg!(windows) {
+            wait_until(cx, "the shell asking for the key presses of the console", |cx| {
+                pane.read_with(cx, |p, _| p.win32_input())
+            });
+            wait_until(cx, "the prompt", |cx| screen(cx).contains("PS "));
+        } else {
+            wait_until(cx, "the prompt", |cx| !screen(cx).trim().is_empty());
+        }
+    }
+
+    /// `exit` closes its terminal; in the last one it tells the window to close.
+    #[gpui_kit::test]
+    async fn exit_closes_the_terminal_and_the_last_one_the_window(cx: &mut TestAppContext) {
+        use super::{AreaEvent, Cell, Rc};
+
+        let (window, area) = open(cx);
+        let ended = Rc::new(Cell::new(false));
+        let seen = ended.clone();
+        let _watch = cx.update(|cx| {
+            cx.subscribe(&area, move |_, event: &AreaEvent, _| {
+                if matches!(event, AreaEvent::LastShellExited) {
+                    seen.set(true);
+                }
+            })
+        });
+        let exit = |cx: &mut TestAppContext| {
+            let pane = area.read_with(cx, |a, _| a.tabs[a.active].active_pane().unwrap().clone());
+            wait_for_prompt(cx, &pane);
+            cx.update_window(window, |_, window, cx| window.input("exit", cx)).unwrap();
+            press(cx, window, &["enter"]);
+        };
+
+        press(cx, window, &["ctrl-shift-t"]);
+        assert_eq!(shape(cx, &area), (2, 1, 1));
+        exit(cx);
+        wait_until(cx, "the tab of the shell that ended to close", |cx| shape(cx, &area).0 == 1);
+        assert!(!ended.get(), "another terminal is still open");
+
+        exit(cx);
+        wait_until(cx, "the window to be told", |_| ended.get());
+        assert_eq!(shape(cx, &area), (1, 0, 1), "the window closes it, not the tabs");
     }
 
     /// The Windows console takes Shift+Enter as a whole Ctrl+J press, on

@@ -464,6 +464,8 @@ impl Workspace {
             cx.subscribe_in(&terminals, window, |this, _, event: &AreaEvent, window, cx| match event {
                 AreaEvent::GitChanged => this.refresh_git(cx),
                 AreaEvent::PickBeside(axis) => this.open_finder_beside(Some(*axis), window, cx),
+                // `exit` in the last terminal closes the window, as in other terminals.
+                AreaEvent::LastShellExited => this.close_window(window, cx),
             }),
             // Tabs opened, closed or split are written down for the next launch.
             cx.observe(&terminals, |this, _, cx| {
@@ -1133,6 +1135,15 @@ impl Workspace {
             return false;
         }
         true
+    }
+
+    /// Closes the window as its close button does, asking first about unsaved
+    /// files and running programs.
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            self.closing = true;
+            window.remove_window();
+        }
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2731,12 +2742,7 @@ impl Render for Workspace {
                 cx.open_url(wercode_core::update::REPO_URL);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CloseForUpdate, window, cx| {
-                if this.should_close(window, cx) {
-                    this.closing = true;
-                    window.remove_window();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &CloseForUpdate, window, cx| this.close_window(window, cx)))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| this.new_window(window, cx)))
             .on_action(cx.listener(|this, _: &SwitchProject, _, cx| {
                 this.palette = None;
@@ -2795,7 +2801,7 @@ mod tests {
     use wercode_core::config::Settings;
     use wercode_core::state::{self, State};
 
-    use super::{PanelKind, Workspace, normalize};
+    use super::{AreaEvent, PanelKind, Workspace, normalize};
 
     struct Fixture {
         window: AnyWindowHandle,
@@ -4127,6 +4133,18 @@ three
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "zero one\n");
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// `exit` in the last terminal closes the window the way its close button
+    /// does (the terminals' own test types the `exit`).
+    #[gpui_kit::test]
+    async fn the_last_shell_exiting_closes_the_window(cx: &mut TestAppContext) {
+        let f = open(cx, "lastexit");
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        cx.update(|cx| area.update(cx, |_, cx| cx.emit(AreaEvent::LastShellExited)));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()), "the window is still open");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

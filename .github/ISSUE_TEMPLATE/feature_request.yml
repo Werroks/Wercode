@@ -1,0 +1,16 @@
+name: Idea
+description: Something Wercode could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The work you do and where Wercode gets in the way or falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine it. A sketch or a screenshot of another program is welcome.

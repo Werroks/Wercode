@@ -3241,7 +3241,15 @@ two
             wait_until(cx, "the command's output", |cx| screen(cx).matches(&word).count() >= 2);
             cx.executor().advance_clock(Duration::from_secs(1));
         }
-        cx.run_until_parked();
+        // The prompt after the last command comes on its own time: wait for
+        // it, or it would count as output after the quiet began.
+        let mut last = screen(cx);
+        wait_until(cx, "the prompt after the last command", |cx| {
+            std::thread::sleep(Duration::from_millis(300));
+            cx.run_until_parked();
+            let now = screen(cx);
+            std::mem::replace(&mut last, now.clone()) == now
+        });
         assert!(!marked(cx), "still working");
         cx.executor().advance_clock(wercode_core::activity::QUIET);
         cx.run_until_parked();

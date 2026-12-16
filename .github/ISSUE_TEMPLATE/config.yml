@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question, or an idea to talk over
+    url: https://github.com/Werroks/Wercode/discussions
+    about: Ask, share how you use Wercode or think an idea through with others.
+  - name: A security problem
+    url: https://github.com/Werroks/Wercode/security/advisories/new
+    about: Report it privately, not in a public issue.

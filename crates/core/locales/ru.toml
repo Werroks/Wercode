@@ -427,3 +427,4 @@
 "Typing exit in the last terminal closes the window" = "Команда exit в последнем терминале закрывает окно"
 "Paths with spaces in them are links too, such as the folder in a PowerShell prompt" = "Пути с пробелами тоже стали ссылками — например, папка в приглашении PowerShell"
 "A selection dragged past the top or the bottom of a terminal scrolls its output" = "Выделение, протянутое за верхний или нижний край терминала, прокручивает вывод"
+"If you like Wercode, we would be glad of a star on GitHub: it helps other people find it." = "Если Wercode вам нравится, нам будет приятно получить звезду на GitHub: так его найдут и другие."

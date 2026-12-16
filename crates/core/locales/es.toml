@@ -427,3 +427,4 @@
 "Typing exit in the last terminal closes the window" = "Escribir exit en el último terminal cierra la ventana"
 "Paths with spaces in them are links too, such as the folder in a PowerShell prompt" = "Las rutas con espacios también son enlaces, como la carpeta del símbolo de PowerShell"
 "A selection dragged past the top or the bottom of a terminal scrolls its output" = "Una selección arrastrada más allá del borde superior o inferior del terminal desplaza su salida"
+"If you like Wercode, we would be glad of a star on GitHub: it helps other people find it." = "Si te gusta Wercode, nos alegrará una estrella en GitHub: así otras personas lo encuentran."

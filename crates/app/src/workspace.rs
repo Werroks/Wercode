@@ -1385,6 +1385,7 @@ impl Workspace {
     /// The card with what is new in this version, above the status bar.
     fn render_news(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let muted = theme.muted_foreground;
         let title = tf("What's new in Wercode {version}", &[("version", &env!("CARGO_PKG_VERSION"))]);
         let items = crate::whats_new::items().into_iter().map(|item| {
             h_flex()
@@ -1425,16 +1426,28 @@ impl Workspace {
                         ),
                 )
                 .children(items)
+                .child(div().pt_1().text_xs().text_color(muted).child(t(
+                    "If you like Wercode, we would be glad of a star on GitHub: it helps other people find it.",
+                )))
                 .child(
-                    h_flex().justify_end().child(
-                        Button::new("news-release").small().label(t("Release notes")).on_click(cx.listener(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("news-star")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Star)
+                                .label(t("Star on GitHub"))
+                                .on_click(|_: &ClickEvent, _, cx| cx.open_url(wercode_core::update::REPO_URL)),
+                        )
+                        .child(Button::new("news-release").small().label(t("Release notes")).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
                                 cx.open_url(&crate::whats_new::release_page());
                                 this.news = false;
                                 cx.notify();
                             },
-                        )),
-                    ),
+                        ))),
                 ),
         )
     }
@@ -3871,7 +3884,10 @@ three
         wait_until(cx, "the formatted file on disk", |_| {
             std::fs::read_to_string(&file).is_ok_and(|text| text.replace("\r\n", "\n") == "fn name() {}\n\nuse name;\n")
         });
-        assert_eq!(editor.read_with(cx, |e, cx| e.text(cx)), "fn name() {}\n\nuse name;\n");
+        // The editor takes the formatted text a moment later.
+        wait_until(cx, "the formatted text in the editor", |cx| {
+            editor.read_with(cx, |e, cx| e.text(cx)) == "fn name() {}\n\nuse name;\n"
+        });
 
         // A definition in another file opens that file in a tab.
         let shown = cx
@@ -4229,6 +4245,7 @@ three
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("news").is_some());
+            assert!(window.try_find("news-star").is_some(), "the card asks for a star");
             window.click("news-close", cx);
         })
         .unwrap();

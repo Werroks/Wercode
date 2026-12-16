@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in Wercode does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps, one per line. A short command or a small file helps.
+      placeholder: |
+        1. Open a folder
+        2. Run `cargo build` in the terminal
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Wercode version
+      description: Settings → Updates shows it.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell and agent, if it matters
+      placeholder: "PowerShell 7, Claude Code"
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: >-
+        Screenshots and logs are welcome. Check first that they show nothing you would rather
+        keep to yourself, such as a user name in a prompt or a folder path.

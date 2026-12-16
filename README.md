@@ -277,7 +277,13 @@ and shells without showing them.
 - Signed Windows and macOS builds
 - Packages for winget, Scoop, Homebrew and the AUR
 
-Ideas and bug reports are welcome in [Issues](https://github.com/Werroks/Wercode/issues).
+## Contributing
+
+Ideas and bug reports are welcome in [Issues](https://github.com/Werroks/Wercode/issues),
+questions in [Discussions](https://github.com/Werroks/Wercode/discussions). Pull requests
+are welcome too: [CONTRIBUTING.md](CONTRIBUTING.md) tells how to build Wercode, run the tests
+and send a change. A security problem goes to the maintainer privately, not into an issue:
+see [SECURITY.md](SECURITY.md).
 
 ## Support Wercode
 
@@ -299,3 +305,6 @@ Thank you!
 
 Wercode is free and open source, under your choice of the
 [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE).
+
+The licence covers the code, not the name: a modified copy you hand out should have a name
+and logo of its own, so nobody mistakes it for Wercode.

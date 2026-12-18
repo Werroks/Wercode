@@ -128,7 +128,10 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   `Cargo.toml` (and `wercode-core`'s in `crates/app/Cargo.toml`), commit,
   push, then push the tag `v<version>`. A list left from the last release
   would be shown again after the next update. Tags `v*` cannot be deleted:
-  a tag whose build fails means the next version.
+  a tag whose build fails means the next version. Releases are immutable
+  since 1.0.0: nothing can be added to a published one, so `publish` waits
+  for all three platforms. When GitHub gives the Mac job no machine (it is
+  dropped after 15 minutes), `gh run rerun <id> --failed` tries again.
 - Tests that need a language server run the test binary itself as one
   (`core::lsp::fake`): a plain `#[test]` calls `fake::serve()` when an
   environment variable is set, and the spec starts the binary with

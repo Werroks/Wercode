@@ -130,8 +130,9 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   would be shown again after the next update. Tags `v*` cannot be deleted:
   a tag whose build fails means the next version. Releases are immutable
   since 1.0.0: nothing can be added to a published one, so `publish` waits
-  for all three platforms. When GitHub gives the Mac job no machine (it is
-  dropped after 15 minutes), `gh run rerun <id> --failed` tries again.
+  for all three platforms. When GitHub gives a Mac job no machine (it is
+  dropped after 15 minutes), `retry-mac.yml` runs it again by itself, up to
+  four attempts in all; after that, `gh run rerun <id> --failed` by hand.
 - Tests that need a language server run the test binary itself as one
   (`core::lsp::fake`): a plain `#[test]` calls `fake::serve()` when an
   environment variable is set, and the spec starts the binary with

@@ -1,0 +1,61 @@
+name: Retry Mac
+
+# GitHub is often short of macOS arm64 machines (since November 2026): a job
+# that gets none within 15 minutes is dropped before its first step, with the
+# note "The job was not acquired by Runner of type hosted". This runs the
+# dropped jobs of CI or Release again, with what waited on them (publish), so
+# a tag's release still finishes by itself. A job cancelled for any other
+# reason, by hand or by a newer push, is left alone. A run gets four attempts
+# in all; after that it is left for a person.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+# It reruns jobs and reads why one was dropped; nothing is checked out.
+permissions:
+  actions: write
+  checks: read
+
+# One at a time for a run: a rerun that ends can start this again.
+concurrency:
+  group: retry-mac-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Run the dropped jobs again
+        run: |
+          # Whether the run's last attempt has a job that never got a machine.
+          dropped() {
+            for job in $(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" \
+                --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id'); do
+              if gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' \
+                  | grep -q "not acquired by Runner"; then
+                return 0
+              fi
+            done
+            return 1
+          }
+          while dropped; do
+            attempt=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .run_attempt)
+            if [ "$attempt" -ge 4 ]; then
+              echo "::warning::A job got no machine in $attempt attempts; run it again by hand."
+              exit 0
+            fi
+            echo "A job got no machine in attempt $attempt; running it again."
+            gh run rerun "$RUN" --failed
+            # Wait for the new attempt to start, then for it to end.
+            for i in $(seq 1 30); do
+              [ "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .status)" != completed ] && break
+              sleep 10
+            done
+            gh run watch "$RUN" --interval 60 > /dev/null || true
+          done

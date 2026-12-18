@@ -1381,7 +1381,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The note on how to leave zen mode, while it shows.
     /// The card with what is new in this version, above the status bar.
     fn render_news(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1398,7 +1397,7 @@ impl Workspace {
             v_flex()
                 .id("news")
                 .test_support()
-                .w(px(380.))
+                .w(px(420.))
                 .p_3()
                 .gap_2()
                 .rounded_lg()
@@ -1430,7 +1429,10 @@ impl Workspace {
                     "If you like Wercode, we would be glad of a star on GitHub: it helps other people find it.",
                 )))
                 .child(
+                    // The labels are longer in some languages and fonts: what
+                    // does not fit goes to a line of its own, not past the edge.
                     h_flex()
+                        .flex_wrap()
                         .justify_end()
                         .gap_2()
                         .child(
@@ -1452,6 +1454,7 @@ impl Workspace {
         )
     }
 
+    /// The note on how to leave zen mode, while it shows.
     fn render_zen_note(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let text = match crate::keymap::label_for("workspace.toggle_zen", cx) {
@@ -2874,6 +2877,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::Theme;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext};
     use wercode_core::config::Settings;
@@ -4246,6 +4250,15 @@ three
             window.render_frame(cx);
             assert!(window.try_find("news").is_some());
             assert!(window.try_find("news-star").is_some(), "the card asks for a star");
+            // Labels too long for one row, as in some languages, stay on the card.
+            Theme::global_mut(cx).font_size = gpui_kit::px(24.);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let card = window.find("news").bounds();
+            for id in ["news-star", "news-release"] {
+                let button = window.find(id).bounds();
+                assert!(button.left() >= card.left() && button.right() <= card.right(), "{id}: {button:?} in {card:?}");
+            }
             window.click("news-close", cx);
         })
         .unwrap();

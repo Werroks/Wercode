@@ -123,9 +123,12 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   layout.
 - Only builds with `WERCODE_RELEASE` set at compile time (the release
   workflow) update themselves. To release: make `whats_new.rs` list what is
-  new in this release (with its translations), or empty it; raise `version`
-  in `Cargo.toml`, commit, push, then push the tag `v<version>`. A list left
-  from the last release would be shown again after the next update.
+  new in this release (with its translations), or empty it, and rewrite
+  `packaging/whats-new.md`, the top of the release page; raise `version` in
+  `Cargo.toml` (and `wercode-core`'s in `crates/app/Cargo.toml`), commit,
+  push, then push the tag `v<version>`. A list left from the last release
+  would be shown again after the next update. Tags `v*` cannot be deleted:
+  a tag whose build fails means the next version.
 - Tests that need a language server run the test binary itself as one
   (`core::lsp::fake`): a plain `#[test]` calls `fake::serve()` when an
   environment variable is set, and the spec starts the binary with

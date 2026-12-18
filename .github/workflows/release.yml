@@ -163,5 +163,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${{ needs.version.outputs.version }}"
-          sed "s/<version>/$version/g" packaging/release-notes.md > notes.md
+          # What is new in this release (rewritten for each one), then how to install.
+          { cat packaging/whats-new.md; echo; cat packaging/release-notes.md; } | sed "s/<version>/$version/g" > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "Wercode $version" --notes-file notes.md --generate-notes

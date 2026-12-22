@@ -445,3 +445,5 @@
 "Failed with code {code}" = "Fehlgeschlagen mit Code {code}"
 "Took {time}" = "Dauer: {time}"
 "Click to copy the output" = "Klicken, um die Ausgabe zu kopieren"
+"Hide ignored files" = "Ignorierte Dateien ausblenden"
+"Show ignored files" = "Ignorierte Dateien anzeigen"

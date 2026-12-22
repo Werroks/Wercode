@@ -75,6 +75,8 @@ pub struct Settings {
     /// The language of the interface: "auto" follows the computer, or one of
     /// "en", "ru", "de", "es", "zh".
     pub language: String,
+    /// The file tree also shows what `.gitignore` leaves out, dimmed.
+    pub show_ignored: bool,
     /// Shortcuts that replace the built-in ones, by command name:
     /// `"terminal.new_tab" = "ctrl-shift-y"`. Written by hand in the `[keys]`
     /// table; the settings screen lists the names.
@@ -118,6 +120,7 @@ impl Default for Settings {
             minimap: true,
             vim_mode: false,
             language: "auto".into(),
+            show_ignored: false,
             keys: BTreeMap::new(),
         }
     }

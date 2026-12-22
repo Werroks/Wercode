@@ -445,3 +445,5 @@
 "Failed with code {code}" = "Ошибка, код {code}"
 "Took {time}" = "Заняло {time}"
 "Click to copy the output" = "Нажмите, чтобы скопировать вывод"
+"Hide ignored files" = "Скрыть игнорируемые файлы"
+"Show ignored files" = "Показать игнорируемые файлы"

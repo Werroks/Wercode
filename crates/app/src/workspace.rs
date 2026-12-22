@@ -4101,6 +4101,26 @@ three
     }
 
     #[gpui_kit::test]
+    async fn the_tree_shows_ignored_files_when_asked(cx: &mut TestAppContext) {
+        let root = project_dir("ignored");
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(root.join(".env"), "KEY=1\n").unwrap();
+        let f = open(cx, "ignored");
+        let files = f.workspace.read_with(cx, |w, _| w.files());
+        let shows = |cx: &mut TestAppContext| files.read_with(cx, |p, cx| p.shows(&root.join(".env"), cx));
+        assert!(!shows(cx));
+        for wanted in [true, false] {
+            cx.update_window(f.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("ignored-files", cx);
+            })
+            .unwrap();
+            wait_until(cx, "the switch", |cx| shows(cx) == wanted);
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
     async fn renaming_a_file_moves_its_tab_and_paths_go_to_the_terminal(cx: &mut TestAppContext) {
         use wercode_core::state::TabLayout;
         let root = project_dir("rename");

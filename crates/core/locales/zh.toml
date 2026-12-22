@@ -446,3 +446,5 @@
 "Failed with code {code}" = "失败，代码 {code}"
 "Took {time}" = "用时 {time}"
 "Click to copy the output" = "点击复制输出"
+"Hide ignored files" = "隐藏被忽略的文件"
+"Show ignored files" = "显示被忽略的文件"

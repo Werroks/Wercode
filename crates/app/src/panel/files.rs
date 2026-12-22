@@ -17,6 +17,8 @@ use wercode_core::{file_icons, fs_ops, fs_tree};
 use wercode_core::git::{FileStatus, RepoStatus};
 use wercode_core::i18n::{t, tf};
 
+use crate::theme::AppState;
+
 /// Upper bound on entries shown at once. Only open folders are read, so this
 /// is reached by opening very many of them, or one with thousands of files.
 const MAX_ENTRIES: usize = 5_000;
@@ -90,6 +92,10 @@ pub struct FilesPanel {
     expanded: HashSet<SharedString>,
     /// Ids of everything that is a folder, including empty ones.
     folders: Arc<HashSet<SharedString>>,
+    /// Ids of what `.gitignore` leaves out, while the tree shows that too.
+    ignored: Arc<HashSet<SharedString>>,
+    /// The ignored entries are read as well (`show_ignored` in the settings).
+    show_ignored: bool,
     git: Option<Arc<RepoStatus>>,
     /// The name field for a new file or folder, while it is showing.
     creating: Option<(Naming, PathBuf)>,
@@ -103,10 +109,10 @@ pub struct FilesPanel {
 }
 
 /// Reads the project folder and the folders that are open in the tree.
-fn read(root: &Path, expanded: &HashSet<SharedString>) -> (Vec<fs_tree::Node>, bool) {
+fn read(root: &Path, expanded: &HashSet<SharedString>, all: bool) -> (Vec<fs_tree::Node>, bool) {
     let open: HashSet<PathBuf> = expanded.iter().map(|id| PathBuf::from(id.as_ref())).collect();
     let mut budget = MAX_ENTRIES;
-    let nodes = fs_tree::read_tree(root, &open, &mut budget);
+    let nodes = fs_tree::read_tree(root, &open, all, &mut budget);
     (nodes, budget == 0)
 }
 
@@ -116,12 +122,16 @@ fn items(
     nodes: Vec<fs_tree::Node>,
     expanded: &mut HashSet<SharedString>,
     folders: &mut HashSet<SharedString>,
+    ignored: &mut HashSet<SharedString>,
 ) -> Vec<TreeItem> {
     nodes
         .into_iter()
         .map(|node| {
             let id: SharedString = node.entry.path.to_string_lossy().into_owned().into();
             let mut item = TreeItem::new(id.clone(), node.entry.name);
+            if node.entry.ignored {
+                ignored.insert(id.clone());
+            }
             if node.entry.is_dir {
                 folders.insert(id.clone());
                 if node.has_more {
@@ -130,7 +140,7 @@ fn items(
                     // Everything inside is gone (or ignored): nothing to keep open.
                     expanded.remove(&id);
                 } else {
-                    item = item.children(items(node.children, expanded, folders)).expanded(true);
+                    item = item.children(items(node.children, expanded, folders, ignored)).expanded(true);
                 }
             }
             item
@@ -155,11 +165,21 @@ impl FilesPanel {
         let mut expanded = HashSet::new();
         let mut folders = HashSet::new();
         // Only the top level is read here, so the window does not wait for it.
-        let (nodes, truncated) = read(&root, &expanded);
-        let items = items(nodes, &mut expanded, &mut folders);
+        let show_ignored = cx.global::<AppState>().settings.show_ignored;
+        let (nodes, truncated) = read(&root, &expanded, show_ignored);
+        let mut ignored = HashSet::new();
+        let items = items(nodes, &mut expanded, &mut folders, &mut ignored);
         let tree = cx.new(|cx| TreeState::new(cx).items(items));
         let name_input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
+            // Switched here or in another window.
+            cx.observe_global::<AppState>(|this, cx| {
+                let wanted = cx.global::<AppState>().settings.show_ignored;
+                if this.show_ignored != wanted {
+                    this.show_ignored = wanted;
+                    this.refresh(cx);
+                }
+            }),
             cx.subscribe(&tree, |this, _, event: &TreeEvent, cx| match event {
                 // What is inside a folder is read when it is opened.
                 TreeEvent::Expanded(id) => {
@@ -183,6 +203,8 @@ impl FilesPanel {
             truncated,
             expanded,
             folders: Arc::new(folders),
+            ignored: Arc::new(ignored),
+            show_ignored,
             git: None,
             creating: None,
             name_input,
@@ -196,9 +218,9 @@ impl FilesPanel {
     /// Reads the folder from disk again, keeping open folders open. The disk
     /// is read in the background; the tree changes when that is done.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let (root, expanded) = (self.root.clone(), self.expanded.clone());
+        let (root, expanded, all) = (self.root.clone(), self.expanded.clone(), self.show_ignored);
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let (nodes, truncated) = cx.background_executor().spawn(async move { read(&root, &expanded) }).await;
+            let (nodes, truncated) = cx.background_executor().spawn(async move { read(&root, &expanded, all) }).await;
             let _ = this.update(cx, |this, cx| this.show(nodes, truncated, cx));
         }));
     }
@@ -206,7 +228,9 @@ impl FilesPanel {
     fn show(&mut self, nodes: Vec<fs_tree::Node>, truncated: bool, cx: &mut Context<Self>) {
         let mut folders = HashSet::new();
         let selected = self.tree.read(cx).selected_item().map(|item| item.id.clone());
-        let items = items(nodes, &mut self.expanded, &mut folders);
+        let mut ignored = HashSet::new();
+        let items = items(nodes, &mut self.expanded, &mut folders, &mut ignored);
+        self.ignored = Arc::new(ignored);
         self.folders = Arc::new(folders);
         self.truncated = truncated;
         // A newly made entry is selected; otherwise the selection stays on its file.
@@ -225,6 +249,12 @@ impl FilesPanel {
 
     pub fn set_git(&mut self, git: Option<Arc<RepoStatus>>, cx: &mut Context<Self>) {
         self.git = git;
+        cx.notify();
+    }
+
+    fn toggle_ignored(&mut self, cx: &mut Context<Self>) {
+        let on = !self.show_ignored;
+        self.error = crate::theme::change_settings(cx, |settings| settings.show_ignored = on).err();
         cx.notify();
     }
 
@@ -410,6 +440,14 @@ impl FilesPanel {
                     })),
             )
             .child(
+                Button::new("ignored-files")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(if self.show_ignored { Lucide::Eye } else { Lucide::EyeOff }))
+                    .tooltip(if self.show_ignored { t("Hide ignored files") } else { t("Show ignored files") })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_ignored(cx))),
+            )
+            .child(
                 Button::new("refresh-files")
                     .ghost()
                     .xsmall()
@@ -452,6 +490,7 @@ impl Render for FilesPanel {
         let muted = cx.theme().muted_foreground;
         let git = self.git.clone();
         let folders = self.folders.clone();
+        let ignored = self.ignored.clone();
         let this = cx.entity().downgrade();
         let (menu_owner, menu_folders) = (this.clone(), folders.clone());
         let root_owner = this.clone();
@@ -499,6 +538,7 @@ impl Render for FilesPanel {
                                 .w_full()
                                 .gap_1p5()
                                 .text_sm()
+                                .when(ignored.contains(&entry.item().id), |d| d.opacity(0.5))
                                 .when_some(color, |d, c| d.text_color(c))
                                 // Dropped on a terminal, the path is typed into it.
                                 .on_drag(DraggedPath(path.to_path_buf()), |dragged, _, _, cx| {

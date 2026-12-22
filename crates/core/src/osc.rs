@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+use crate::commands::Mark;
+
 /// Longest OSC payload worth keeping; anything longer is not a directory.
 const MAX_PAYLOAD: usize = 4096;
 
@@ -37,13 +39,16 @@ pub struct Found {
     pub cwd: Option<PathBuf>,
     /// A program asked for a notification.
     pub notification: bool,
+    /// Where commands begin and end (`OSC 133`), each with the number of
+    /// bytes of the chunk up to the end of the sequence that says so.
+    pub marks: Vec<(usize, Mark)>,
 }
 
 impl OscScanner {
     /// Feeds a chunk of output. Sequences may be split across chunks.
     pub fn feed(&mut self, bytes: &[u8]) -> Found {
         let mut found = Found::default();
-        for &b in bytes {
+        for (at, &b) in bytes.iter().enumerate() {
             match self.state {
                 State::Ground => {
                     if b == 0x1b {
@@ -62,7 +67,7 @@ impl OscScanner {
                 }
                 State::Osc => match b {
                     0x07 => {
-                        parse(&self.payload, &mut found);
+                        parse(&self.payload, at + 1, &mut found);
                         self.state = State::Ground;
                     }
                     0x1b => self.state = State::OscEscape,
@@ -74,7 +79,7 @@ impl OscScanner {
                 },
                 State::OscEscape => {
                     if b == b'\\' {
-                        parse(&self.payload, &mut found);
+                        parse(&self.payload, at + 1, &mut found);
                     }
                     self.state = State::Ground;
                 }
@@ -84,9 +89,11 @@ impl OscScanner {
     }
 }
 
-fn parse(payload: &[u8], found: &mut Found) {
+fn parse(payload: &[u8], end: usize, found: &mut Found) {
     let Ok(text) = std::str::from_utf8(payload) else { return };
-    if is_notification(text) {
+    if let Some(mark) = Mark::parse(text) {
+        found.marks.push((end, mark));
+    } else if is_notification(text) {
         found.notification = true;
     } else if let Some(dir) = directory(text) {
         found.cwd = Some(dir);
@@ -182,6 +189,14 @@ impl Win32InputScanner {
 mod tests {
     use super::*;
 
+    #[test]
+    fn marks_come_with_their_place() {
+        let mut s = OscScanner::default();
+        let found = s.feed(b"\x1b]133;D;1\x07\x1b]133;A\x1b\\$ \x1b]133;");
+        assert_eq!(found.marks, [(10, Mark::Done(Some(1))), (19, Mark::Prompt)]);
+        assert_eq!(s.feed(b"B\x07ls").marks, [(2, Mark::Input)]);
+    }
+
     fn cwd(s: &mut OscScanner, bytes: &[u8]) -> Option<PathBuf> {
         let found = s.feed(bytes);
         assert!(!found.notification);
@@ -238,7 +253,7 @@ mod tests {
         assert!(!asks(&mut s, b"\x1b]9;\x07"), "nothing to say");
         assert!(!asks(&mut s, b"\x1b]0;title\x07\x1b]777;preexec\x07"));
         let found = s.feed(b"\x1b]9;9;C:\\work\x07\x1b]9;done\x07");
-        assert_eq!(found, Found { cwd: Some(PathBuf::from("C:\\work")), notification: true });
+        assert_eq!(found, Found { cwd: Some(PathBuf::from("C:\\work")), notification: true, marks: Vec::new() });
     }
 
     #[test]

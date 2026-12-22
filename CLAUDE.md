@@ -37,7 +37,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   languages of the interface (`i18n`, with `locales/`), language servers
   for code checks (`lsp`: finding and running them, fetching them into
   Wercode's own folder and keeping them up to date (`lsp::download`), the
-  protocol, what they report), which program reads a terminal's keys
+  protocol, what they report), where each command in a terminal begins and
+  ends (`commands`, told by the shells through `shell`), which program reads a terminal's keys
   (`process::key_reader`).
 - `crates/app` — the `wercode` binary: `workspace.rs` (root view, title, side
   panel, status bar, palette, welcome), `term/` (tabs, splits, terminal view),
@@ -92,6 +93,10 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   lives in `AppState` and stays unset in tests unless one sets a temp file.
 - A failure the user does not see goes to `log::error!`, never `eprintln!`:
   a release build on Windows has no console.
+- The Windows console prints the whole screen again after every change of
+  size, as plain text: anything kept in the cells of the emulator is lost
+  then (`core::commands` finds its prompts again). A test of such a thing
+  must resize the terminal.
 - Drafts are kept only once `crate::session::init` was called, so tests keep
   none unless they start a session in a temp folder.
 - An element a UI test clicks by id needs `.test_support()`, unless it is a

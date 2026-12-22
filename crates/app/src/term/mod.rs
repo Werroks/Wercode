@@ -36,6 +36,12 @@ actions!(
         ToggleTerminal,
         /// Looks for text in the output of the terminal with the keyboard.
         Find,
+        /// Goes to the command run before the one gone to last.
+        PreviousCommand,
+        /// Goes to the command after it, and from the last back to the prompt.
+        NextCommand,
+        /// Copies what the command gone to printed, or the last one.
+        CopyCommandOutput,
         /// Gives the terminal tab a name of its own.
         RenameTab,
     ]

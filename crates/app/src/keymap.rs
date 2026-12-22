@@ -12,7 +12,7 @@ use crate::symbols::{GoToProjectSymbol, GoToSymbol};
 use crate::lsp::RestartLanguageServers;
 use crate::panel::git::{Commit, Fetch, Pull, Push, ShowAllChanges, StageAll};
 use crate::term::{
-    ClosePane, CloseTab, Find, NewTab, PaneDown, PaneLeft, PaneRight, PaneUp, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight, SwitchTab, SwitchTabBack, ToggleTerminal,
+    ClosePane, CloseTab, CopyCommandOutput, Find, NewTab, NextCommand, PreviousCommand, PaneDown, PaneLeft, PaneRight, PaneUp, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight, SwitchTab, SwitchTabBack, ToggleTerminal,
 };
 use crate::theme::AppState;
 use crate::workspace::{
@@ -91,6 +91,9 @@ pub fn shortcuts() -> Vec<Shortcut> {
         shortcut!("terminal.previous_pane", "TerminalArea", PrevPane, [], t("Terminal: Previous Pane")),
         // Ctrl+Shift+F finds in the project's files; S for "search" here.
         shortcut!("terminal.find", "Terminal", Find, ["ctrl-shift-s"], t("Terminal: Find\u{2026}")),
+        shortcut!("terminal.previous_command", "TerminalArea", PreviousCommand, ["ctrl-shift-pageup"], t("Terminal: Go to the Previous Command")),
+        shortcut!("terminal.next_command", "TerminalArea", NextCommand, ["ctrl-shift-pagedown"], t("Terminal: Go to the Next Command")),
+        shortcut!("terminal.copy_output", "TerminalArea", CopyCommandOutput, [], t("Terminal: Copy the Output of the Command")),
         shortcut!("terminal.rename_tab", "TerminalArea", RenameTab, [], t("Terminal: Rename Tab\u{2026}")),
         // Plain Ctrl+S is safe here: the keyboard is in a text editor, not in a shell.
         shortcut!("editor.save", "EditorView", Save, ["ctrl-s"], t("File: Save")),

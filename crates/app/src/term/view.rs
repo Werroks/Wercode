@@ -12,20 +12,22 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wercode_core::activity::{Activity, Quiet};
 use wercode_core::terminal::{
     CursorKind, Frame, FrameCell, SelectKind, SpawnOptions, TermEvent, Terminal,
 };
+use wercode_core::commands::{Outcome, Shown};
 use wercode_core::fs_ops;
 use wercode_core::links::{self, Link, LinkTarget};
 use wercode_core::pasted;
 use wercode_core::theme::Rgb;
 
 use super::mouse::{self, Kind as MouseKind};
-use super::{Find, SendBackTab, SendTab, input};
+use super::{CopyCommandOutput, Find, NextCommand, PreviousCommand, SendBackTab, SendTab, input};
 use crate::theme::{AppState, hsla};
 use wercode_core::i18n::{t, tf};
 
@@ -525,6 +527,65 @@ impl TerminalView {
     /// The shell this terminal was opened with, when it is not the default.
     pub fn chosen_shell(&self) -> Option<String> {
         self.chosen_shell.clone()
+    }
+
+    pub fn step_command(&mut self, older: bool, cx: &mut Context<Self>) {
+        if self.term.as_ref().is_some_and(|term| term.step_command(older)) {
+            cx.notify();
+        }
+    }
+
+    /// Copies what a command printed: the numbered one, else the one gone
+    /// to, else the last.
+    pub fn copy_output(&mut self, number: Option<u64>, cx: &mut Context<Self>) {
+        if let Some(text) = self.term.as_ref().and_then(|term| term.command_output(number)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// A bar left of each command on screen: grey, red for one that failed,
+    /// coloured while it runs. The one gone to is tinted all across.
+    fn render_commands(&self, line_h: Pixels, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(term) = self.term.as_ref() else { return Vec::new() };
+        let ui = &cx.global::<AppState>().scheme.ui;
+        let (muted, danger, accent) = (hsla(ui.border_input), hsla(ui.danger), hsla(ui.accent));
+        let mut drawn = Vec::new();
+        for command in term.commands() {
+            let top = px(PADDING) + line_h * command.row as f32;
+            if command.chosen {
+                drawn.push(div().absolute().top(top).left_0().w_full().h(line_h).bg(accent.opacity(0.15)).into_any_element());
+            }
+            let Some(outcome) = command.outcome else { continue };
+            let color = match outcome {
+                Outcome::Running => accent,
+                Outcome::Done(Some(code)) if code != 0 => danger,
+                Outcome::Done(_) => muted,
+            };
+            let number = command.number;
+            drawn.push(
+                div()
+                    .id(("command", number))
+                    .test_support()
+                    .absolute()
+                    .top(top)
+                    .left_0()
+                    .w(px(PADDING))
+                    .h(line_h)
+                    .py(px(2.))
+                    .pl(px(2.))
+                    .cursor_pointer()
+                    // A press here must not start a selection.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_output(Some(number), cx)))
+                    .tooltip(move |window, cx| {
+                        Tooltip::element(move |_, _| v_flex().children(about(&command).into_iter().map(|line| div().child(line))))
+                            .build(window, cx)
+                    })
+                    .child(div().w(px(3.)).h_full().rounded_sm().bg(color))
+                    .into_any_element(),
+            );
+        }
+        drawn
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1130,6 +1191,32 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
+/// How long a command took, as short as it can be said.
+fn duration(took: Duration) -> String {
+    let seconds = took.as_secs();
+    match seconds {
+        0..10 => tf("{n} s", &[("n", &format!("{:.1}", took.as_secs_f32()))]),
+        10..60 => tf("{n} s", &[("n", &seconds)]),
+        60..3600 => tf("{m} min {s} s", &[("m", &(seconds / 60)), ("s", &(seconds % 60))]),
+        _ => tf("{h} h {m} min", &[("h", &(seconds / 3600)), ("m", &(seconds / 60 % 60))]),
+    }
+}
+
+/// The lines of the note on a command.
+fn about(command: &Shown) -> Vec<String> {
+    let mut lines = Vec::new();
+    match command.outcome {
+        Some(Outcome::Running) => lines.push(t("Still running").into()),
+        Some(Outcome::Done(Some(code))) if code != 0 => lines.push(tf("Failed with code {code}", &[("code", &code)])),
+        _ => {}
+    }
+    if let Some(took) = command.took {
+        lines.push(tf("Took {time}", &[("time", &duration(took))]));
+    }
+    lines.push(t("Click to copy the output").into());
+    lines
+}
+
 fn same_style(a: &FrameCell, b: &FrameCell) -> bool {
     a.fg == b.fg && a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.strike == b.strike
 }
@@ -1166,6 +1253,9 @@ impl Render for TerminalView {
             .map(|d| if hover.is_some() { d.cursor_pointer() } else { d.cursor_text() })
             .on_action(cx.listener(|this, _: &SendTab, _, cx| this.send(b"\t", cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.step_command(true, cx)))
+            .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.step_command(false, cx)))
+            .on_action(cx.listener(|this, _: &CopyCommandOutput, _, cx| this.copy_output(None, cx)))
             .on_action(cx.listener(|this, _: &SendBackTab, _, cx| this.send(b"\x1b[Z", cx)))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
@@ -1399,7 +1489,7 @@ impl Render for TerminalView {
         )
         .size_full();
 
-        root = root.child(grid);
+        root = root.child(grid).children(self.render_commands(line_h, cx));
         if let Some(code) = self.exit_code {
             let text = match code {
                 Some(code) => tf("Process exited with code {code}", &[("code", &code)]),

@@ -35,7 +35,7 @@ use crate::panel::{
 };
 use crate::settings::{SettingsEvent, SettingsView};
 use crate::term::{
-    ClosePane, CloseTab, Find, NewTab, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight,
+    ClosePane, CloseTab, CopyCommandOutput, Find, NewTab, NextCommand, PreviousCommand, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight,
     SwitchTab, SwitchTabBack, TerminalArea, ToggleTerminal,
 };
 use crate::term::area::AreaEvent;
@@ -192,6 +192,9 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Terminal: Next Pane"), Box::new(NextPane)),
         (t("Terminal: Previous Pane"), Box::new(PrevPane)),
         (t("Terminal: Find\u{2026}"), Box::new(Find)),
+        (t("Terminal: Go to the Previous Command"), Box::new(PreviousCommand)),
+        (t("Terminal: Go to the Next Command"), Box::new(NextCommand)),
+        (t("Terminal: Copy the Output of the Command"), Box::new(CopyCommandOutput)),
         (t("Terminal: Rename Tab\u{2026}"), Box::new(RenameTab)),
         (t("File: Go to File\u{2026}"), Box::new(QuickOpen)),
         (t("File: Save"), Box::new(Save)),
@@ -2877,6 +2880,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, a: &NextPane, window, cx| this.forward(a, window, cx)))
             .on_action(cx.listener(|this, a: &PrevPane, window, cx| this.forward(a, window, cx)))
             .on_action(cx.listener(|this, a: &Find, window, cx| this.forward(a, window, cx)))
+            .on_action(cx.listener(|this, a: &PreviousCommand, window, cx| this.forward(a, window, cx)))
+            .on_action(cx.listener(|this, a: &NextCommand, window, cx| this.forward(a, window, cx)))
+            .on_action(cx.listener(|this, a: &CopyCommandOutput, window, cx| this.forward(a, window, cx)))
             .on_action(cx.listener(|this, a: &RenameTab, window, cx| this.forward(a, window, cx)))
             .when(zen.is_none(), |d| d.child(self.render_title(cx)))
             .children(self.render_notices(cx))

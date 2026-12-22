@@ -100,20 +100,74 @@ pub fn available() -> Vec<Found> {
 }
 
 /// Wraps the user's prompt so PowerShell announces its directory (OSC 9;9)
-/// every time it shows one. Runs after the profile, so a custom prompt is kept.
+/// every time it shows one, and where the prompt and each command begin and
+/// end ([`crate::commands`]). Runs after the profile, so a custom prompt is
+/// kept; it finds `$?` and `$LASTEXITCODE` as the command left them.
 /// No double quotes inside: the text travels as one command-line argument.
 const POWERSHELL_INTEGRATION: &str = "$Global:__wercode_prompt = $function:prompt; \
+$Global:__wercode_ran = $false; \
 function Global:prompt { \
+$ok = $global:?; $code = $global:LASTEXITCODE; $osc = '' + [char]27 + ']'; $end = '' + [char]7; \
+if ($Global:__wercode_ran) { $Global:__wercode_ran = $false; \
+$n = if ($ok) { 0 } elseif ($code) { $code } else { 1 }; [Console]::Write($osc + '133;D;' + $n + $end) }; \
 $l = $ExecutionContext.SessionState.Path.CurrentLocation; \
 if ($l.Provider.Name -eq 'FileSystem') { \
-[Console]::Write('' + [char]27 + ']9;9;' + $l.ProviderPath + [char]7) }; \
-& $Global:__wercode_prompt }";
+[Console]::Write($osc + '9;9;' + $l.ProviderPath + $end) }; \
+[Console]::Write($osc + '133;A' + $end); \
+if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }; \
+$text = & $Global:__wercode_prompt; \
+$global:LASTEXITCODE = $code; \
+if (-not $text) { $text = 'PS>' }; \
+($text -join '') + $osc + '133;B' + $end }; \
+if (Test-Path function:PSConsoleHostReadLine) { \
+$Global:__wercode_readline = $function:PSConsoleHostReadLine; \
+function Global:PSConsoleHostReadLine { \
+$line = & $Global:__wercode_readline; \
+if ($line -and $line.Trim()) { $Global:__wercode_ran = $true; [Console]::Write('' + [char]27 + ']133;C' + [char]7) }; \
+$line } }";
 
-/// Adds what the shell needs to report its working directory, when we know
-/// how to ask and the user has not given the shell a command of their own.
-/// On macOS and Linux the system says where any shell is, so only Windows
-/// shells are asked: PowerShell through its prompt function, cmd through
-/// `PROMPT` and Git Bash through `PROMPT_COMMAND`.
+/// Read by zsh in place of the user's `.zshenv`: puts the user's folder back,
+/// reads their file, and adds hooks that mark the prompt and the commands.
+/// The first hook runs before any of the user's and sees the exit code; the
+/// one that marks the end of the prompt goes last, after those that make it.
+const ZSHENV: &str = r#"# Written by Wercode; changes are lost.
+if [[ -n "${WERCODE_ZDOTDIR+x}" ]]; then
+  export ZDOTDIR="$WERCODE_ZDOTDIR"
+  unset WERCODE_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+[[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+if [[ -o interactive ]]; then
+  __wercode_before() {
+    print -n "\e]133;D;$?\a\e]133;A\a"
+    precmd_functions=(${precmd_functions:#__wercode_after} __wercode_after)
+  }
+  __wercode_after() {
+    [[ "$PS1" == *'133;B'* ]] || PS1="$PS1"$'%{\e]133;B\a%}'
+  }
+  __wercode_run() { print -n "\e]133;C\a" }
+  precmd_functions=(__wercode_before $precmd_functions __wercode_after)
+  preexec_functions=(__wercode_run $preexec_functions)
+fi
+"#;
+
+/// The folder zsh is sent to for [`ZSHENV`]. `None` when it cannot be written.
+fn zsh_folder() -> Option<PathBuf> {
+    let dir = crate::config::data_dir()?.join("zsh");
+    let file = dir.join(".zshenv");
+    if std::fs::read(&file).ok().as_deref() != Some(ZSHENV.as_bytes()) {
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, ZSHENV)).ok()?;
+    }
+    Some(dir)
+}
+
+/// Adds what the shell needs to report its working directory and where its
+/// commands begin and end, when we know how to ask and the user has not given
+/// the shell a command of their own: PowerShell through its prompt function,
+/// cmd through `PROMPT`, bash through `PROMPT_COMMAND` and `PS0`, zsh through
+/// `ZDOTDIR`. fish marks its commands by itself. On macOS and Linux the system
+/// says where any shell is, so there only the commands are asked for.
 pub fn with_integration(mut shell: Shell) -> Shell {
     let is_powershell = shell.is_powershell();
     let has_command = shell.args.iter().any(|a| {
@@ -124,34 +178,53 @@ pub fn with_integration(mut shell: Shell) -> Shell {
     if is_powershell && !has_command {
         shell.args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INTEGRATION.into()]);
     }
-    if cfg!(windows) {
-        let own = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        match shell.stem().as_str() {
-            "cmd" => shell.env.push(("PROMPT".into(), cmd_prompt(own("PROMPT")))),
-            "bash" | "sh" => shell.env.push(("PROMPT_COMMAND".into(), bash_prompt_command(own("PROMPT_COMMAND")))),
-            _ => {}
+    let own = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    match shell.stem().as_str() {
+        "cmd" if cfg!(windows) => shell.env.push(("PROMPT".into(), cmd_prompt(own("PROMPT")))),
+        "bash" | "sh" if !has_command => {
+            shell.env.push(("PROMPT_COMMAND".into(), bash_prompt_command(own("PROMPT_COMMAND"), cfg!(windows))));
+            shell.env.push(("PS0".into(), format!(r"\e]133;C\a{}", own("PS0").unwrap_or_default())));
         }
+        "zsh" if !has_command => {
+            if let Some(dir) = zsh_folder() {
+                if let Some(own) = own("ZDOTDIR") {
+                    shell.env.push(("WERCODE_ZDOTDIR".into(), own));
+                }
+                shell.env.push(("ZDOTDIR".into(), dir.to_string_lossy().into_owned()));
+            }
+        }
+        _ => {}
     }
     shell
 }
 
 /// cmd's prompt with the directory announced in front of it (OSC 9;9, `$P`
 /// being the directory), as Windows Terminal suggests: the user's own prompt
-/// after it, or cmd's usual one.
+/// after it, or cmd's usual one. Marked at both ends; cmd has no way to say
+/// when a command starts or how it went.
 fn cmd_prompt(own: Option<String>) -> String {
-    format!("$E]9;9;$P$E\\{}", own.as_deref().unwrap_or("$P$G"))
+    format!("$E]9;9;$P$E\\$E]133;A$E\\{}$E]133;B$E\\", own.as_deref().unwrap_or("$P$G"))
 }
 
-/// Run by bash before each prompt: announces the directory. Git Bash's
+/// Run by bash before each prompt: says how the last command went and that
+/// the prompt begins, runs the user's own command with `$?` as it was, and
+/// marks the end of the prompt, which that command may have made anew.
+/// With `directory` it also announces the directory: Git Bash's
 /// `$PWD` is its own kind of path (`/tmp` is the Windows temp folder);
 /// `pwd -W`, built into it, gives the Windows one without starting a process.
 /// The line break it ends with is dropped where the report is read.
-fn bash_prompt_command(own: Option<String>) -> String {
-    const ANNOUNCE: &str = r#"printf '\e]9;9;'; pwd -W 2>/dev/null; printf '\a'"#;
-    match own {
-        Some(own) => format!("{ANNOUNCE}; {own}"),
-        None => ANNOUNCE.into(),
+fn bash_prompt_command(own: Option<String>, directory: bool) -> String {
+    let mut line = String::from(r#"__wercode_code=$?; printf '\e]133;D;%s\a' "$__wercode_code"; "#);
+    if directory {
+        line += r#"printf '\e]9;9;'; pwd -W 2>/dev/null; printf '\a'; "#;
     }
+    line += r"printf '\e]133;A\a'; ";
+    if let Some(own) = own {
+        let own = own.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+        line += &format!("__wercode_was() {{ return $1; }}; __wercode_was $__wercode_code; {own}; ");
+    }
+    line += r#"[[ "$PS1" == *'133;B'* ]] || PS1="$PS1\[\e]133;B\a\]""#;
+    line
 }
 
 #[cfg(windows)]
@@ -218,19 +291,18 @@ mod tests {
 
     #[test]
     fn cmd_and_bash_announce_their_directory_before_the_users_prompt() {
-        assert_eq!(cmd_prompt(None), r"$E]9;9;$P$E\$P$G");
-        assert_eq!(cmd_prompt(Some("$T $P$G".into())), r"$E]9;9;$P$E\$T $P$G");
-        let announce = r#"printf '\e]9;9;'; pwd -W 2>/dev/null; printf '\a'"#;
-        assert_eq!(bash_prompt_command(None), announce);
-        assert_eq!(bash_prompt_command(Some("history -a".into())), format!("{announce}; history -a"));
+        assert_eq!(cmd_prompt(None), r"$E]9;9;$P$E\$E]133;A$E\$P$G$E]133;B$E\");
+        assert_eq!(cmd_prompt(Some("$T $P$G".into())), r"$E]9;9;$P$E\$E]133;A$E\$T $P$G$E]133;B$E\");
+        assert!(bash_prompt_command(None, true).contains("pwd -W"));
+        assert!(!bash_prompt_command(None, false).contains("pwd -W"));
+        assert!(bash_prompt_command(Some("history -a; ".into()), true).contains("; history -a; [["));
         let shell = |program: &str| with_integration(Shell { program: PathBuf::from(program), ..Shell::default() });
         let names = |shell: Shell| shell.env.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         if cfg!(windows) {
             assert_eq!(names(shell(r"C:\Windows\System32\cmd.exe")), ["PROMPT"]);
-            assert_eq!(names(shell(r"C:\Program Files\Git\bin\bash.exe")), ["PROMPT_COMMAND"]);
-        } else {
-            assert!(names(shell("/bin/bash")).is_empty(), "the system says where it is");
+            assert_eq!(names(shell(r"C:\Program Files\Git\bin\bash.exe")), ["PROMPT_COMMAND", "PS0"]);
         }
+        assert_eq!(names(shell("bash")), ["PROMPT_COMMAND", "PS0"]);
         assert!(names(shell("pwsh")).is_empty());
     }
 

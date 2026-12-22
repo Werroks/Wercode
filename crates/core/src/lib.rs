@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod changes;
+pub mod commands;
 pub mod config;
 pub mod document;
 pub mod environment;

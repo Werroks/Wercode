@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as AEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -22,6 +22,7 @@ use alacritty_terminal::vte::ansi::{self, Color, CursorShape, NamedColor};
 use anyhow::{Context as _, Result};
 use portable_pty::{ChildKiller, CommandBuilder, PtySize, native_pty_system};
 
+use crate::commands::{Commands, Shown};
 use crate::shell::Shell;
 use crate::theme::{Rgb, TerminalColors};
 
@@ -164,6 +165,8 @@ pub struct Terminal {
     cwd: Arc<Mutex<Option<PathBuf>>>,
     /// The Windows console asked for key presses in its own encoding.
     win32_input: Arc<AtomicBool>,
+    /// Where the commands are. Locked only after `term`.
+    commands: Arc<Mutex<Commands>>,
 }
 
 /// How long the window must stop changing size before the PTY is told.
@@ -217,12 +220,15 @@ impl Terminal {
         let listener = Listener { writer: writer.clone(), notify: notify.clone() };
         let term = Arc::new(Mutex::new(Term::new(config, &size, listener)));
 
+        let commands: Arc<Mutex<Commands>> = Arc::default();
+
         // PTY -> emulator. One lock per chunk keeps the UI responsive under heavy output.
         {
             let term = term.clone();
             let notify = notify.clone();
             let cwd = cwd.clone();
             let win32_input = win32_input.clone();
+            let commands = commands.clone();
             std::thread::Builder::new()
                 .name("pty-reader".into())
                 .spawn(move || {
@@ -234,13 +240,25 @@ impl Terminal {
                         match reader.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                let found = osc.feed(&buf[..n]);
                                 if let Ok(mut term) = term.lock() {
-                                    parser.advance(&mut *term, &buf[..n]);
+                                    // The emulator goes exactly as far as each mark.
+                                    let mut from = 0;
+                                    for &(to, mark) in &found.marks {
+                                        parser.advance(&mut *term, &buf[from..to]);
+                                        from = to;
+                                        if let Ok(mut commands) = commands.lock() {
+                                            commands.mark(mark, &mut term, Instant::now());
+                                        }
+                                    }
+                                    parser.advance(&mut *term, &buf[from..n]);
+                                    if let Ok(mut commands) = commands.lock() {
+                                        commands.after_output(&mut term, Instant::now());
+                                    }
                                 }
                                 if let Some(on) = win32.feed(&buf[..n]) {
                                     win32_input.store(on, Ordering::Release);
                                 }
-                                let found = osc.feed(&buf[..n]);
                                 if let Some(dir) = found.cwd {
                                     if let Ok(mut cwd) = cwd.lock() {
                                         *cwd = Some(dir.clone());
@@ -301,11 +319,15 @@ impl Terminal {
             pid,
             cwd,
             win32_input,
+            commands,
         })
     }
 
     /// Sends raw bytes to the shell.
     pub fn write(&self, bytes: &[u8]) {
+        if let Ok(mut commands) = self.commands.lock() {
+            commands.forget_choice();
+        }
         if let Ok(mut w) = self.writer.lock() {
             let _ = w.write_all(bytes);
             let _ = w.flush();
@@ -339,6 +361,9 @@ impl Terminal {
             *size = new;
         }
         if let Ok(mut term) = self.term.lock() {
+            if let Ok(mut commands) = self.commands.lock() {
+                commands.before_resize(&term, Instant::now());
+            }
             term.resize(new);
         }
         if let Ok(tx) = self.pty_resize.lock() {
@@ -420,6 +445,24 @@ impl Terminal {
         if let Ok(mut term) = self.term.lock() {
             term.scroll_display(Scroll::Delta(lines));
         }
+    }
+
+    /// The commands whose prompts are on screen, if the shell marks them.
+    pub fn commands(&self) -> Vec<Shown> {
+        let term = self.term.lock().unwrap();
+        self.commands.lock().unwrap().shown(&term)
+    }
+
+    /// Goes to the command before (`older`) or after the one gone to last.
+    pub fn step_command(&self, older: bool) -> bool {
+        let mut term = self.term.lock().unwrap();
+        self.commands.lock().unwrap().step(older, &mut term)
+    }
+
+    /// What a command printed: the numbered one, or the one gone to, or the last.
+    pub fn command_output(&self, number: Option<u64>) -> Option<String> {
+        let term = self.term.lock().unwrap();
+        self.commands.lock().unwrap().output(number, &term)
     }
 
     /// How many lines the view is scrolled back from the bottom.
@@ -615,7 +658,6 @@ fn resolve(color: Color, palette: &TerminalColors, overrides: &Colors) -> Rgb {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
 
     fn text(frame: &Frame) -> String {
         frame
@@ -735,6 +777,76 @@ mod tests {
             return; // No PowerShell on this machine.
         }
         reports_its_directory(shell, |dir| format!("cd '{dir}'\r"));
+    }
+
+    /// Runs a command that prints two lines and one that fails, and looks
+    /// for both with their output. `codes` says whether the shell tells how
+    /// a command went.
+    fn marks_its_commands(shell: crate::shell::Shell, print: &str, fail: &str, codes: bool) {
+        use crate::commands::Outcome;
+        let palette = crate::theme::load("black").terminal;
+        let term = Terminal::spawn(SpawnOptions { shell, cwd: None, cols: 100, rows: 40, scrollback: 500 }, |_| {}).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let wait = |what: &str, ready: &dyn Fn() -> bool| {
+            while !ready() {
+                assert!(Instant::now() < deadline, "no {what}; screen was:\n{}\n{:?}", text(&term.frame(&palette)), term.commands());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait("prompt", &|| !term.commands().is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        term.write(format!("{print}\r").as_bytes());
+        wait("second prompt", &|| term.commands().len() >= 2);
+        // The Windows console prints everything again in the new size.
+        term.resize(120, 40);
+        std::thread::sleep(Duration::from_millis(700));
+        wait("prompts after a resize", &|| term.commands().len() >= 2);
+        wait("output", &|| term.command_output(None).is_some_and(|out| out.contains("one") && !out.contains("echo")));
+        term.write(format!("{fail}\r").as_bytes());
+        wait("third prompt", &|| term.commands().len() >= 3);
+        // Enter alone is not a command.
+        term.write(b"\r");
+        wait("fourth prompt", &|| term.commands().len() >= 4);
+        if codes {
+            let went: Vec<_> = term.commands().into_iter().filter_map(|c| c.outcome).collect();
+            assert_eq!(went.len(), 2, "{went:?}");
+            assert_eq!(went[0], Outcome::Done(Some(0)));
+            assert!(matches!(went[1], Outcome::Done(Some(code)) if code != 0), "{went:?}");
+            assert!(term.step_command(true) && term.step_command(true));
+            assert!(term.command_output(None).unwrap().starts_with("one"), "{:?}", term.command_output(None));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_marks_its_commands() {
+        for name in ["pwsh.exe", "powershell.exe"] {
+            let shell = crate::shell::resolve(name, &[]);
+            if crate::shell::available().iter().any(|f| f.setting.to_lowercase().ends_with(name)) {
+                marks_its_commands(crate::shell::with_integration(shell), "echo one; echo two", "cmd /c exit 3", true);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_marks_its_prompts() {
+        let program = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| "cmd.exe".into());
+        let shell = crate::shell::with_integration(crate::shell::Shell { program, ..Default::default() });
+        marks_its_commands(shell, "echo one& echo two", "cmd /c exit 3", false);
+    }
+
+    /// bash and zsh, wherever they are found.
+    #[test]
+    fn unix_shells_mark_their_commands() {
+        for found in crate::shell::available() {
+            // Git Bash; on macOS bash is too old to say when a command starts.
+            let old = cfg!(target_os = "macos") && found.name == "bash";
+            if ["Git Bash", "bash", "zsh"].contains(&found.name) {
+                let shell = crate::shell::with_integration(crate::shell::resolve(&found.setting, &[]));
+                marks_its_commands(shell, "echo one; echo two", "false", !old);
+            }
+        }
     }
 
     #[cfg(windows)]

@@ -20,7 +20,7 @@ use wercode_core::state::{self, Layout, PaneLayout, TabLayout};
 
 use super::view::{TerminalView, TerminalViewEvent};
 use super::{
-    ClosePane, CloseTab, Find, NewTab, PaneDown, PaneLeft, PaneRight, PaneUp, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight,
+    ClosePane, CloseTab, CopyCommandOutput, Find, NewTab, NextCommand, PreviousCommand, PaneDown, PaneLeft, PaneRight, PaneUp, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight,
     SwitchTab, SwitchTabBack, ToggleTerminal,
 };
 use crate::changes::{ChangesEvent, ChangesView};
@@ -2441,6 +2441,24 @@ impl Render for TerminalArea {
                     pane.update(cx, |pane, cx| pane.open_find(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| {
+                this.turn_to_terminal(cx);
+                if let Some(pane) = this.tabs.get(this.active).and_then(|tab| tab.active_pane().cloned()) {
+                    pane.update(cx, |pane, cx| pane.step_command(true, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextCommand, _, cx| {
+                this.turn_to_terminal(cx);
+                if let Some(pane) = this.tabs.get(this.active).and_then(|tab| tab.active_pane().cloned()) {
+                    pane.update(cx, |pane, cx| pane.step_command(false, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyCommandOutput, _, cx| {
+                this.turn_to_terminal(cx);
+                if let Some(pane) = this.tabs.get(this.active).and_then(|tab| tab.active_pane().cloned()) {
+                    pane.update(cx, |pane, cx| pane.copy_output(None, cx));
+                }
+            }))
             .child(content)
             .when_some(self.switcher.as_ref(), |d, switcher| d.child(self.render_switcher(switcher, cx)))
             .when_some(self.confirm, |d, (_, busy)| d.child(self.render_confirm(busy, cx)))
@@ -3227,6 +3245,32 @@ two
         exit(cx);
         wait_until(cx, "the window to be told", |_| ended.get());
         assert_eq!(shape(cx, &area), (1, 0, 1), "the window closes it, not the tabs");
+    }
+
+    /// Going to the last command and copying what it printed, by keys and by
+    /// the bar beside it.
+    #[gpui_kit::test]
+    async fn the_output_of_a_command_is_copied(cx: &mut TestAppContext) {
+        let (window, area) = open(cx);
+        let pane = area.read_with(cx, |a, _| a.tabs[0].active_pane().unwrap().clone());
+        wait_for_prompt(cx, &pane);
+        cx.update_window(window, |_, window, cx| window.input("echo wer-code", cx)).unwrap();
+        press(cx, window, &["enter"]);
+        let copied = |cx: &mut TestAppContext| {
+            cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text())
+        };
+        wait_until(cx, "the output", |cx| {
+            pane.update(cx, |pane, cx| pane.copy_output(None, cx));
+            copied(cx).as_deref() == Some("wer-code")
+        });
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("other".into())));
+        press(cx, window, &["ctrl-shift-pageup"]);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("command", 1u64), cx);
+        })
+        .unwrap();
+        assert_eq!(copied(cx).as_deref(), Some("wer-code"));
     }
 
     /// A terminal out of sight that rings the bell, or goes quiet after

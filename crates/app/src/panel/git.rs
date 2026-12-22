@@ -36,7 +36,10 @@ actions!(
         /// Puts all changes aside.
         Stash,
         /// Shows every change in the repository in one tab.
-        ShowAllChanges
+        ShowAllChanges,
+        /// Marks this moment, to see later what changed after it.
+        MarkMoment,
+        ShowChangesSinceMark
     ]
 );
 

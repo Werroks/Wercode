@@ -17,6 +17,7 @@ pub mod linediff;
 pub mod links;
 pub mod logfile;
 pub mod lsp;
+pub mod mark;
 pub mod osc;
 pub mod pasted;
 pub mod process;

@@ -1,6 +1,8 @@
 //! The window's root view: title bar with the project switcher, terminals in
 //! the centre, a side panel (files, search, git) and a status bar.
 
+mod mark;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +18,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use wercode_core::changes::Side;
 use wercode_core::finder;
 use wercode_core::git::{self, RepoStatus};
 use wercode_core::state::{self, Layout, State};
@@ -232,6 +235,8 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Git: Amend the Last Commit"), Box::new(git_panel::Amend)),
         (t("Git: Stash All Changes"), Box::new(git_panel::Stash)),
         (t("Git: Show All Changes"), Box::new(git_panel::ShowAllChanges)),
+        (t("Git: Mark This Moment"), Box::new(git_panel::MarkMoment)),
+        (t("Git: Show Changes Since the Mark"), Box::new(git_panel::ShowChangesSinceMark)),
         (t("Help: Check for Updates"), Box::new(CheckForUpdates)),
         (t("Help: Open Log"), Box::new(OpenLog)),
         (t("Help: Star Wercode on GitHub"), Box::new(StarOnGitHub)),
@@ -248,6 +253,8 @@ struct Project {
     problems: Entity<ProblemsPanel>,
     /// `None` outside a repository, and until the first read finishes.
     git: Option<Arc<RepoStatus>>,
+    /// When a moment was marked in this folder (`mark`).
+    mark: Option<i64>,
     /// Keeps the language servers of the project running.
     _servers: Option<ProjectGuard>,
     _subscriptions: [Subscription; 7],
@@ -462,7 +469,8 @@ impl Workspace {
                         .update(cx, |area, cx| area.open_diff(root, path, staged, untracked, window, cx));
                 }
                 GitPanelEvent::OpenAllChanges { staged, reveal } => {
-                    this.open_all_changes(*staged, reveal.clone(), window, cx)
+                    let side = if *staged { Side::Staged } else { Side::Unstaged };
+                    this.open_all_changes(side, reveal.clone(), window, cx)
                 }
                 GitPanelEvent::OpenCommitDiff { path, hash, parent } => {
                     let Some(project) = &this.project else { return };
@@ -530,6 +538,7 @@ impl Workspace {
             changes,
             problems,
             git: None,
+            mark: None,
             _servers: servers,
             _subscriptions: subscriptions,
             _git_poll: git_poll,
@@ -1289,6 +1298,7 @@ impl Workspace {
             (None, None) => false,
             _ => true,
         };
+        let found = project.git.is_none() && status.is_some();
         project.git = status.map(Arc::new);
         let git = project.git.clone();
         if moved {
@@ -1303,6 +1313,9 @@ impl Workspace {
         });
         // Staging and committing move changes from one side to the other.
         project.terminals.update(cx, |area, cx| area.refresh_diffs(cx));
+        if found {
+            self.read_mark(cx);
+        }
         cx.notify();
     }
 
@@ -1549,11 +1562,11 @@ impl Workspace {
     }
 
     /// Shows every change in the repository in one tab.
-    fn open_all_changes(&mut self, staged: bool, reveal: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_all_changes(&mut self, side: Side, reveal: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         cx.notify();
         let Some(terminals) = self.project.as_ref().map(|p| p.terminals.clone()) else { return };
-        terminals.update(cx, |area, cx| area.open_changes(staged, reveal, window, cx));
+        terminals.update(cx, |area, cx| area.open_changes(side, reveal, window, cx));
     }
 
     fn git_stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2596,6 +2609,7 @@ impl Workspace {
             );
             div().id("status-blame").test_support().min_w_0().max_w(px(520.)).truncate().child(said)
         });
+        let mark = self.render_mark(cx);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let item = || h_flex().flex_none().gap_1().items_center();
@@ -2673,7 +2687,7 @@ impl Workspace {
                                 .rounded_sm()
                                 .hover(|s| s.bg(theme.secondary_hover))
                                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t("Resolve the conflicts in the list of all changes")).build(window, cx))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_all_changes(false, None, window, cx)))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_all_changes(Side::Unstaged, None, window, cx)))
                                 .text_color(theme.danger)
                                 .child(Icon::new(IconName::TriangleAlert).xsmall())
                                 .child(tn(conflicts as u64, "{n} conflict", "{n} conflicts", &[])),
@@ -2698,6 +2712,7 @@ impl Workspace {
             .text_xs()
             .text_color(muted)
             .child(git)
+            .children(mark)
             .when_some(activity.label(), |d, label| {
                 let failed = matches!(activity, RemoteActivity::Failed(_));
                 d.child(
@@ -2855,7 +2870,11 @@ impl Render for Workspace {
                 this.in_git_panel(GitPanel::stash, window, cx)
             }))
             .on_action(cx.listener(|this, _: &git_panel::ShowAllChanges, window, cx| {
-                this.open_all_changes(false, None, window, cx)
+                this.open_all_changes(Side::Unstaged, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &git_panel::MarkMoment, window, cx| this.mark_moment(window, cx)))
+            .on_action(cx.listener(|this, _: &git_panel::ShowChangesSinceMark, window, cx| {
+                this.open_all_changes(Side::Since, None, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.palette = None;
@@ -3622,6 +3641,67 @@ mod tests {
         click(cx, "changes-all".into());
         assert!(staged().contains("+fresh"));
         assert_eq!(view.read_with(cx, |v, _| v.names()), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn changes_since_a_mark_are_shown_and_taken_back(cx: &mut TestAppContext) {
+        use std::process::Command;
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let repo = project_dir("mark");
+        assert!(Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status().unwrap().success());
+        std::fs::write(repo.join("mine.txt"), "mine\n").unwrap();
+        let f = open(cx, "mark");
+        let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+            cx.update_window(f.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx)
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let marked = |cx: &mut TestAppContext| f.workspace.read_with(cx, |w, _| w.project.as_ref().unwrap().mark);
+        wait_until(cx, "the repository", |cx| f.workspace.read_with(cx, |w, _| w.git().is_some()));
+        assert_eq!(marked(cx), None);
+        press(cx, f.window, &["ctrl-shift-h"]);
+        wait_until(cx, "the mark", |cx| marked(cx).is_some());
+        let area = f.workspace.read_with(cx, |w, _| w.terminals());
+        assert_eq!(area.read_with(cx, |a, _| a.tab_count()), 1, "marking opens nothing");
+
+        // Someone edits; the flag in the status bar shows only that.
+        std::fs::write(repo.join("mine.txt"), "mine\ntheirs\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        click(cx, "status-mark".into());
+        let view = area.read_with(cx, |a, _| a.active_changes()).expect("the tab of changes");
+        let settled = |cx: &mut TestAppContext| {
+            wait_until(cx, "the changes to be read", |cx| view.read_with(cx, |v, _| !v.is_busy()));
+        };
+        settled(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.names()), ["mine.txt", "new.txt"]);
+        click(cx, ("changes-discard", 0usize).into());
+        settled(cx);
+        assert_eq!(std::fs::read_to_string(repo.join("mine.txt")).unwrap().replace("\r\n", "\n"), "mine\n");
+        click(cx, "changes-undo".into());
+        settled(cx);
+
+        // All of it at once, after a question; Undo brings it back.
+        click(cx, "changes-back".into());
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Take Back");
+        wait_until(cx, "the folder to go back", |cx| {
+            view.read_with(cx, |v, _| !v.is_busy() && v.names().is_empty())
+        });
+        assert!(!repo.join("new.txt").exists());
+        assert_eq!(view.read_with(cx, |v, _| v.note().map(str::to_string)), Some("Nothing has changed since the mark.".into()));
+        click(cx, "changes-undo".into());
+        settled(cx);
+        assert!(repo.join("new.txt").exists());
+
+        // A new mark from the tab itself starts over.
+        click(cx, "changes-mark".into());
+        wait_until(cx, "the new mark", |cx| view.read_with(cx, |v, _| !v.is_busy() && v.names().is_empty()));
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

@@ -34,7 +34,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   and asking the login shell for its `PATH` (`environment`),
   commit history and its graph (`history`), every change cut into hunks
   and single hunks staged or thrown away (`changes`), changes put aside and
-  the last commit amended (`stash`), updates (`update`), the
+  the last commit amended (`stash`), what changed since a marked moment
+  (`mark`), updates (`update`), the
   languages of the interface (`i18n`, with `locales/`), language servers
   for code checks (`lsp`: finding and running them, fetching them into
   Wercode's own folder and keeping them up to date (`lsp::download`), the
@@ -43,6 +44,7 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   (`process::key_reader`).
 - `crates/app` — the `wercode` binary: `workspace.rs` (root view, title, side
   panel, status bar, palette, welcome), `term/` (tabs, splits, terminal view),
+  `workspace/mark.rs` (marking a moment),
   `panel/` (file tree, search, git panel, `graph.rs` for the history),
   `editor.rs` (a file in a tab), `update.rs` (checking and installing updates),
   `lsp.rs` (the shared language servers), `panel/problems.rs` (their list),

@@ -13,12 +13,15 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffConflictResolution, DiffEvent, DiffFile, DiffFileStatus, DiffLinePosition, DiffSide, DiffState,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wercode_core::changes::{self, Changes, FilePatch, Keep, Line, Side, Undo};
 use wercode_core::i18n::{t, tf, tn};
-use wercode_core::{document, git};
+use wercode_core::{document, git, history, mark};
+
+use crate::panel::git::MarkMoment;
+use crate::panel::graph::ago_text;
 
 pub enum ChangesEvent {
     /// A button changed the repository; its status should be read again.
@@ -275,6 +278,10 @@ impl ChangesView {
         self.note = (shown.patches.is_empty() && shown.conflicts.is_empty()).then(|| match self.side {
             Side::Unstaged => t("Nothing has changed that is not staged.").to_string(),
             Side::Staged => t("Nothing is staged.").to_string(),
+            Side::Since if changes.since.is_none() => {
+                t("Mark a moment before giving an agent a task: what changes after it will show here.").to_string()
+            }
+            Side::Since => t("Nothing has changed since the mark.").to_string(),
         });
         self.shown = Rc::new(shown);
         self.read = Some(Arc::new(changes));
@@ -367,7 +374,8 @@ impl ChangesView {
         let Some(patch) = self.shown.patches.get(file).cloned() else { return };
         let landing = Landing { path: patch.path.clone(), index: file, line: None, at_end: false, conflict: false };
         // Without lines to put back (a binary file), a discard cannot be undone: ask first.
-        if act == Act::Discard && !patch.untracked && patch.hunks.is_empty() {
+        let since = self.side == Side::Since;
+        if act == Act::Discard && !since && !patch.untracked && patch.hunks.is_empty() {
             let name = patch.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let answer = window.prompt(
                 PromptLevel::Warning,
@@ -392,6 +400,7 @@ impl ChangesView {
             move |top| match act {
                 Act::Stage => git::stage(top, &[path]).map(|()| None),
                 Act::Unstage => git::unstage(top, &[path]).map(|()| None),
+                Act::Discard if since => mark::discard_file(top, &patch),
                 Act::Discard => changes::discard_file(top, &patch),
             },
             cx,
@@ -405,9 +414,38 @@ impl ChangesView {
             move |top| match side {
                 Side::Unstaged => git::stage(top, &[]).map(|()| None),
                 Side::Staged => git::unstage(top, &[]).map(|()| None),
+                Side::Since => mark::discard_all(top),
             },
             cx,
         );
+    }
+
+    /// Asks, then takes the whole folder back to the marked moment.
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            t("Take the folder back to the mark?"),
+            Some(t("Everything changed since goes away, your own edits too. Commits stay. Undo brings it back until the next change made here.")),
+            &[t("Take Back"), t("Cancel")],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| {
+                    // The question was about this side only.
+                    if this.side == Side::Since {
+                        this.all(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Shows what went wrong outside this view.
+    pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
     }
 
     /// Keeps the side of a merge conflict its buttons chose, in the file
@@ -485,7 +523,8 @@ impl ChangesView {
                 h_flex()
                     .gap_1()
                     .child(tab("changes-unstaged", t("Not Staged"), Side::Unstaged))
-                    .child(tab("changes-staged", t("Staged"), Side::Staged)),
+                    .child(tab("changes-staged", t("Staged"), Side::Staged))
+                    .child(tab("changes-since", t("Since the Mark"), Side::Since)),
             )
             .when(files > 0, |d| {
                 d.child(div().text_sm().text_color(muted).child(tn(files as u64, "{n} changed file", "{n} changed files", &[])))
@@ -513,9 +552,39 @@ impl ChangesView {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo(cx))),
                 )
             })
-            .when(files > 0, |d| {
+            .when(side == Side::Since, |d| {
+                let since = self.read.as_ref().and_then(|read| read.since);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs() as i64);
+                d.when_some(since, |d, time| {
+                    let ago = ago_text(history::ago(time, now));
+                    d.child(div().text_sm().text_color(muted).child(tf("Marked {ago}", &[("ago", &ago)])))
+                })
+                .when(files > 0, |d| {
+                    d.child(
+                        Button::new("changes-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Undo2)
+                            .label(t("Take all back"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_back(window, cx))),
+                    )
+                })
+                .child(
+                    Button::new("changes-mark")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(gpui_kit::assets::IconName::Flag))
+                        .label(t("Mark this moment"))
+                        .disabled(busy)
+                        .on_click(|_: &ClickEvent, window, cx| window.dispatch_action(Box::new(MarkMoment), cx)),
+                )
+            })
+            .when(files > 0 && side != Side::Since, |d| {
                 let (label, icon) = match side {
-                    Side::Unstaged => (t("Stage all"), IconName::Plus),
+                    Side::Unstaged | Side::Since => (t("Stage all"), IconName::Plus),
                     Side::Staged => (t("Unstage all"), IconName::Minus),
                 };
                 d.child(
@@ -613,6 +682,9 @@ impl ChangesView {
                             .child(button("changes-discard-file", IconName::Undo2, t("Discard changes"), Some(Act::Discard)))
                             .child(button("changes-stage-file", IconName::Plus, t("Stage"), Some(Act::Stage))),
                         Side::Staged => d.child(button("changes-unstage-file", IconName::Minus, t("Unstage"), Some(Act::Unstage))),
+                        Side::Since => {
+                            d.child(button("changes-discard-file", IconName::Undo2, t("Discard changes"), Some(Act::Discard)))
+                        }
                     })
             }
         };
@@ -636,15 +708,15 @@ impl ChangesView {
                         },
                     )
                 };
+                let discard = || {
+                    let label = if new_file { t("Move to Trash") } else { t("Discard") };
+                    button("changes-discard", IconName::Undo2, label, Act::Discard)
+                };
                 h_flex().gap_1().map(|d| match side {
-                    Side::Unstaged => d
-                        .child(button("changes-stage", IconName::Plus, t("Stage"), Act::Stage))
-                        .child(button(
-                            "changes-discard",
-                            IconName::Undo2,
-                            if new_file { t("Move to Trash") } else { t("Discard") },
-                            Act::Discard,
-                        )),
+                    Side::Unstaged => {
+                        d.child(button("changes-stage", IconName::Plus, t("Stage"), Act::Stage)).child(discard())
+                    }
+                    Side::Since => d.child(discard()),
                     Side::Staged => d.child(button("changes-unstage", IconName::Minus, t("Unstage"), Act::Unstage)),
                 })
             }

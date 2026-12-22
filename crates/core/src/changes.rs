@@ -12,11 +12,13 @@ use std::process::Stdio;
 use crate::git;
 use crate::i18n::{t, tf};
 
-/// Which changes: those still only in the folder, or those in the index.
+/// Which changes: those still only in the folder, those in the index, or all
+/// since the moment marked (`crate::mark`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Unstaged,
     Staged,
+    Since,
 }
 
 /// New files bigger than this are listed without their text.
@@ -65,6 +67,7 @@ pub struct FilePatch {
     pub header: Vec<u8>,
     pub hunks: Vec<Hunk>,
     /// Git does not track the file yet; the patch is made up here, to show it as all new.
+    /// Since a mark: the file was not there then.
     pub untracked: bool,
     /// Git compares it as binary: there are no lines to show.
     pub binary: bool,
@@ -114,6 +117,8 @@ pub struct Changes {
     pub conflicts: Vec<Conflicted>,
     /// New files past the limit; they are left out.
     pub hidden: usize,
+    /// When the moment was marked that the changes are counted from.
+    pub since: Option<i64>,
 }
 
 /// A file git could not merge, as it is in the folder.
@@ -128,6 +133,9 @@ pub struct Conflicted {
 /// Reads the changes of the repository containing `dir`. Blocks; call it off
 /// the UI thread.
 pub fn read(dir: &Path, side: Side) -> Result<Changes, String> {
+    if side == Side::Since {
+        return crate::mark::read(dir);
+    }
     let top = git::top(dir).ok_or_else(|| t("This folder is not a git repository.").to_string())?;
     let mut cmd = git::git(&top);
     // The user's settings must not change the form of the patch: prefixes,
@@ -142,7 +150,7 @@ pub fn read(dir: &Path, side: Side) -> Result<Changes, String> {
         return Err(t("git could not list the changes.").into());
     }
     let (files, _) = parse(&top, &out.stdout);
-    let mut changes = Changes { top, files, conflicts: Vec::new(), hidden: 0 };
+    let mut changes = Changes { top, files, conflicts: Vec::new(), hidden: 0, since: None };
     if side == Side::Unstaged {
         add_conflicts(&mut changes);
         add_untracked(&mut changes);
@@ -564,7 +572,7 @@ pub fn parse(top: &Path, patch: &[u8]) -> (Vec<FilePatch>, usize) {
 
 /// Feeds a patch to `git apply`: into the index with `cached`, backwards
 /// (taking it out) with `reverse`.
-fn apply(top: &Path, patch: &[u8], cached: bool, reverse: bool) -> Result<(), String> {
+pub(crate) fn apply(top: &Path, patch: &[u8], cached: bool, reverse: bool) -> Result<(), String> {
     let mut cmd = git::git(top);
     cmd.args(["apply", "--whitespace=nowarn"]);
     if cached {

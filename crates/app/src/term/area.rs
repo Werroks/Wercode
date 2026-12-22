@@ -627,10 +627,17 @@ impl TerminalArea {
         }
     }
 
+    /// The tab of every change, if it is showing.
+    pub fn active_changes(&self) -> Option<Entity<ChangesView>> {
+        match &self.tabs.get(self.active)?.body {
+            Body::Changes(changes) => Some(changes.clone()),
+            _ => None,
+        }
+    }
+
     /// Shows every change in the repository in a tab (there is one such
     /// tab), on the side of the index asked for.
-    pub fn open_changes(&mut self, staged: bool, reveal: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let side = if staged { Side::Staged } else { Side::Unstaged };
+    pub fn open_changes(&mut self, side: Side, reveal: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.tabs.iter().position(|t| matches!(t.body, Body::Changes(_)));
         let index = match open {
             Some(index) => {
@@ -1103,15 +1110,6 @@ impl TerminalArea {
             }
         }
         cx.notify();
-    }
-
-    /// The tab of every change, if it is showing.
-    #[cfg(test)]
-    pub fn active_changes(&self) -> Option<Entity<ChangesView>> {
-        match &self.tabs.get(self.active)?.body {
-            Body::Changes(changes) => Some(changes.clone()),
-            _ => None,
-        }
     }
 
     /// The tab of changes that is showing, if one is.
@@ -1669,6 +1667,7 @@ impl TerminalArea {
                 let label = match changes.read(cx).side() {
                     Side::Unstaged => t("All Changes"),
                     Side::Staged => t("All Staged Changes"),
+                    Side::Since => t("Changes Since the Mark"),
                 };
                 (SharedString::from(label), crate::assets::file_icon("git"), false)
             }

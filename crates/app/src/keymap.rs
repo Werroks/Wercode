@@ -10,7 +10,7 @@ use crate::bookmarks::{GoToBookmark, NextBookmark, PreviousBookmark, ToggleBookm
 use crate::editor::{RenameSymbol, Save, SplitEditorDown, SplitEditorRight};
 use crate::symbols::{GoToProjectSymbol, GoToSymbol};
 use crate::lsp::RestartLanguageServers;
-use crate::panel::git::{Commit, Fetch, Pull, Push, ShowAllChanges, StageAll};
+use crate::panel::git::{Amend, Commit, Fetch, Pull, Push, ShowAllChanges, StageAll, Stash};
 use crate::term::{
     ClosePane, CloseTab, CopyCommandOutput, Find, NewTab, NextCommand, PreviousCommand, PaneDown, PaneLeft, PaneRight, PaneUp, RenameTab, NextPane, NextTab, PrevPane, PrevTab, SplitDown, SplitRight, SwitchTab, SwitchTabBack, ToggleTerminal,
 };
@@ -68,6 +68,8 @@ pub fn shortcuts() -> Vec<Shortcut> {
         shortcut!("git.fetch", "Workspace", Fetch, ["ctrl-shift-r"], t("Git: Fetch")),
         shortcut!("git.commit", "Workspace", Commit, ["ctrl-shift-enter"], t("Git: Commit")),
         shortcut!("git.stage_all", "Workspace", StageAll, [], t("Git: Stage All Changes")),
+        shortcut!("git.amend", "Workspace", Amend, [], t("Git: Amend the Last Commit")),
+        shortcut!("git.stash", "Workspace", Stash, [], t("Git: Stash All Changes")),
         // A for "all changes".
         shortcut!("git.show_all_changes", "Workspace", ShowAllChanges, ["ctrl-shift-a"], t("Git: Show All Changes")),
         shortcut!("terminal.toggle", "TerminalArea", ToggleTerminal, ["ctrl-shift-j"], t("Terminal: Show or Hide")),

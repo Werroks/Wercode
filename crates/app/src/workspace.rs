@@ -229,6 +229,8 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Git: Fetch"), Box::new(git_panel::Fetch)),
         (t("Git: Commit"), Box::new(git_panel::Commit)),
         (t("Git: Stage All Changes"), Box::new(git_panel::StageAll)),
+        (t("Git: Amend the Last Commit"), Box::new(git_panel::Amend)),
+        (t("Git: Stash All Changes"), Box::new(git_panel::Stash)),
         (t("Git: Show All Changes"), Box::new(git_panel::ShowAllChanges)),
         (t("Help: Check for Updates"), Box::new(CheckForUpdates)),
         (t("Help: Open Log"), Box::new(OpenLog)),
@@ -1561,6 +1563,22 @@ impl Workspace {
         panel.update(cx, |panel, cx| panel.stage_all(window, cx));
     }
 
+    /// Shows the git panel, where the result and any complaint appear, and acts on it.
+    fn in_git_panel(
+        &mut self,
+        act: fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette = None;
+        cx.notify();
+        let Some(panel) = self.project.as_ref().map(|p| p.changes.clone()) else { return };
+        if !(self.panel_open && self.panel == PanelKind::Git) {
+            self.show_panel(PanelKind::Git, window, cx);
+        }
+        panel.update(cx, |panel, cx| act(panel, window, cx));
+    }
+
     /// Commits the message written in the git panel. Without one, puts the
     /// keyboard in the message field. Either way the panel shows, since it
     /// is where the field and any complaint from git are.
@@ -2830,6 +2848,12 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &git_panel::Commit, window, cx| this.git_commit(window, cx)))
             .on_action(cx.listener(|this, _: &git_panel::StageAll, window, cx| this.git_stage_all(window, cx)))
+            .on_action(cx.listener(|this, _: &git_panel::Amend, window, cx| {
+                this.in_git_panel(GitPanel::toggle_amend, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &git_panel::Stash, window, cx| {
+                this.in_git_panel(GitPanel::stash, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &git_panel::ShowAllChanges, window, cx| {
                 this.open_all_changes(false, None, window, cx)
             }))
@@ -3193,6 +3217,48 @@ mod tests {
         assert_eq!(counts(cx), (0, 0));
         let log = Command::new("git").arg("-C").arg(&repo).args(["log", "--format=%s"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&log.stdout).lines().collect::<Vec<_>>(), ["Second", "First"]);
+
+        // Amending shows the last message, and gives the text written before back when it is let go.
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(f.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx)
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let write = |cx: &mut TestAppContext, text: &str| {
+            cx.update_window(f.window, |_, window, cx| panel.update(cx, |p, cx| p.write_message(text, window, cx))).unwrap();
+        };
+        let message = |cx: &mut TestAppContext| panel.read_with(cx, |p, cx| p.message_text(cx));
+        write(cx, "Mine");
+        click(cx, "git-amend");
+        assert_eq!(message(cx), "Second");
+        click(cx, "git-amend");
+        assert_eq!(message(cx), "Mine");
+        click(cx, "git-amend");
+        write(cx, "Second, better");
+        click(cx, "git-commit");
+        assert_eq!(message(cx), "Mine");
+        let log = Command::new("git").arg("-C").arg(&repo).args(["log", "--format=%s"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).lines().collect::<Vec<_>>(), ["Second, better", "First"]);
+
+        // Changes put aside leave the folder, are listed and come back.
+        std::fs::write(repo.join("aside.txt"), "later\n").unwrap();
+        f.workspace.update(cx, |w, cx| w.disk_changed(&repo, cx));
+        assert_eq!(counts(cx), (0, 1));
+        click(cx, "git-stash");
+        assert_eq!(counts(cx), (0, 0));
+        assert!(!repo.join("aside.txt").exists());
+        assert_eq!((panel.read_with(cx, |p, _| p.stashed()), message(cx)), (1, String::new()));
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("git-stash-pop", 0usize), cx)
+        })
+        .unwrap();
+        assert_eq!(counts(cx), (0, 1));
+        assert!(repo.join("aside.txt").exists());
+        assert_eq!(panel.read_with(cx, |p, _| p.stashed()), 0);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

@@ -23,6 +23,7 @@ pub mod process;
 pub mod search;
 pub mod session;
 pub mod shell;
+pub mod stash;
 pub mod state;
 pub mod tasks;
 pub mod terminal;

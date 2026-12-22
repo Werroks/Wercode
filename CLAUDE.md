@@ -33,7 +33,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   dropping what the program that started Wercode left in its environment
   and asking the login shell for its `PATH` (`environment`),
   commit history and its graph (`history`), every change cut into hunks
-  and single hunks staged or thrown away (`changes`), updates (`update`), the
+  and single hunks staged or thrown away (`changes`), changes put aside and
+  the last commit amended (`stash`), updates (`update`), the
   languages of the interface (`i18n`, with `locales/`), language servers
   for code checks (`lsp`: finding and running them, fetching them into
   Wercode's own folder and keeping them up to date (`lsp::download`), the

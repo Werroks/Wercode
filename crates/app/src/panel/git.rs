@@ -13,6 +13,8 @@ use gpui_kit::*;
 use wercode_core::git::{self, Change, FileStatus, RepoStatus};
 use wercode_core::{file_icons, fs_ops};
 
+mod stash;
+
 use super::files::status_color;
 use super::graph::{GraphEvent, GraphView};
 use wercode_core::i18n::{self, Language, t, tf};
@@ -29,6 +31,10 @@ actions!(
         /// keyboard in the message field.
         Commit,
         StageAll,
+        /// Changes the last commit instead of making a new one, or not any more.
+        Amend,
+        /// Puts all changes aside.
+        Stash,
         /// Shows every change in the repository in one tab.
         ShowAllChanges
     ]
@@ -96,6 +102,10 @@ pub struct GitPanel {
     busy: bool,
     error: Option<String>,
     activity: RemoteActivity,
+    amending: Option<stash::Amending>,
+    /// Changes put aside, the latest first.
+    stashes: Vec<wercode_core::stash::Stash>,
+    reading_stashes: Option<Task<()>>,
     /// The language the message field's hint is in; it follows the settings.
     language: Language,
     /// The history under the changes.
@@ -133,6 +143,9 @@ impl GitPanel {
             busy: false,
             error: None,
             activity: RemoteActivity::Idle,
+            amending: None,
+            stashes: Vec::new(),
+            reading_stashes: None,
             language: i18n::language(),
             graph,
             _subscriptions: [subscription, opened, folded],
@@ -159,6 +172,7 @@ impl GitPanel {
     pub fn set_git(&mut self, git: Option<Arc<RepoStatus>>, cx: &mut Context<Self>) {
         self.graph.update(cx, |graph, cx| graph.set_git(git.as_deref(), cx));
         self.git = git;
+        self.read_stashes(cx);
         cx.notify();
     }
 
@@ -199,6 +213,7 @@ impl GitPanel {
                     Ok(()) => done(this, window, cx),
                     Err(error) => this.error = Some(error),
                 }
+                this.read_stashes(cx);
                 cx.emit(GitPanelEvent::Changed);
                 cx.notify();
             });
@@ -282,6 +297,10 @@ impl GitPanel {
         if message.is_empty() {
             self.error = Some(t("Write a commit message first.").into());
             cx.notify();
+            return;
+        }
+        if self.is_amending() {
+            self.amend(window, cx);
             return;
         }
         let Some(git) = &self.git else { return };
@@ -493,7 +512,14 @@ impl Render for GitPanel {
         };
         let nothing_staged = git.staged().next().is_none();
         let clean = git.changes.is_empty();
-        let label = if nothing_staged && !clean { t("Stage All and Commit") } else { t("Commit") };
+        let label = if self.is_amending() {
+            t("Amend the Last Commit")
+        } else if nothing_staged && !clean {
+            t("Stage All and Commit")
+        } else {
+            t("Commit")
+        };
+        let nothing_to_send = clean && !self.is_amending();
         let staged = self.render_section(List::Staged, cx);
         let changes = self.render_section(List::Changes, cx);
         let busy = self.busy;
@@ -538,9 +564,10 @@ impl Render for GitPanel {
                             .w_full()
                             .label(label)
                             .loading(self.busy)
-                            .disabled(self.busy || clean)
+                            .disabled(self.busy || nothing_to_send)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.commit(window, cx))),
                     )
+                    .child(self.render_more(clean, cx))
                     .when_some(self.error.clone(), |d, error| {
                         d.child(div().id("git-error").text_xs().text_color(danger).child(error))
                     }),
@@ -566,6 +593,7 @@ impl GitPanel {
             .overflow_y_scroll()
             .children(staged)
             .children(changes)
+            .children(self.render_stashes(cx))
             .when(clean, |d| d.child(div().p_3().text_sm().text_color(muted).child(t("No changes. The working tree is clean."))));
         if self.graph.read(cx).collapsed() {
             return v_flex().size_full().child(div().flex_1().min_h_0().child(lists)).child(self.graph.clone()).into_any_element();

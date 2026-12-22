@@ -243,6 +243,31 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
     ]
 }
 
+/// Reads of the git status run side by side (the disk changed, a button, the
+/// poll) and may finish in another order than they began: an old one must not
+/// replace what a newer one found.
+#[derive(Default)]
+struct Reads {
+    started: u64,
+    shown: u64,
+}
+
+impl Reads {
+    fn start(&mut self) -> u64 {
+        self.started += 1;
+        self.started
+    }
+
+    /// Whether what this read found is still news.
+    fn finish(&mut self, read: u64) -> bool {
+        let news = read > self.shown;
+        if news {
+            self.shown = read;
+        }
+        news
+    }
+}
+
 /// An open folder with everything that belongs to it.
 struct Project {
     root: PathBuf,
@@ -317,6 +342,7 @@ struct TaskList {
 pub struct Workspace {
     /// `None` shows the welcome screen.
     project: Option<Project>,
+    git_reads: Reads,
     panel: PanelKind,
     panel_open: bool,
     /// The list of recent projects under the title is showing.
@@ -384,6 +410,7 @@ impl Workspace {
         });
         let this = Self {
             project,
+            git_reads: Reads::default(),
             panel: PanelKind::from_name(&state.panel),
             panel_open: state.panel_open,
             switcher_open: false,
@@ -520,8 +547,9 @@ impl Workspace {
                 let Ok(active) = this.update_in(cx, |_, window, _| window.is_window_active()) else { break };
                 if active || first {
                     let path = dir.clone();
+                    let Ok(read) = this.update(cx, |this, _| this.git_reads.start()) else { break };
                     let status = cx.background_executor().spawn(async move { git::status(&path) }).await;
-                    if this.update(cx, |this, cx| this.set_git(&dir, status, cx)).is_err() {
+                    if this.update(cx, |this, cx| this.git_read(read, &dir, status, cx)).is_err() {
                         break;
                     }
                     first = false;
@@ -1245,12 +1273,20 @@ impl Workspace {
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
         let Some(project) = &self.project else { return };
         let dir = project.root.clone();
+        let read = self.git_reads.start();
         cx.spawn(async move |this, cx| {
             let path = dir.clone();
             let status = cx.background_executor().spawn(async move { git::status(&path) }).await;
-            let _ = this.update(cx, |this, cx| this.set_git(&dir, status, cx));
+            let _ = this.update(cx, |this, cx| this.git_read(read, &dir, status, cx));
         })
         .detach();
+    }
+
+    /// Takes a finished read of the status, unless a later one was there first.
+    fn git_read(&mut self, read: u64, root: &Path, status: Option<RepoStatus>, cx: &mut Context<Self>) {
+        if self.git_reads.finish(read) {
+            self.set_git(root, status, cx);
+        }
     }
 
     #[cfg(test)]
@@ -3642,6 +3678,16 @@ mod tests {
         assert!(staged().contains("+fresh"));
         assert_eq!(view.read_with(cx, |v, _| v.names()), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn an_older_read_does_not_replace_a_newer_one() {
+        let mut reads = super::Reads::default();
+        let (first, second) = (reads.start(), reads.start());
+        assert!(reads.finish(second));
+        assert!(!reads.finish(first));
+        let third = reads.start();
+        assert!(reads.finish(third));
     }
 
     #[gpui_kit::test]

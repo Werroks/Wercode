@@ -104,6 +104,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   none unless they start a session in a temp folder.
 - An element a UI test clicks by id needs `.test_support()`, unless it is a
   library button.
+- On the Windows runner the temp folder has a short name (`RUNNER~1`) and the
+  window keeps the full one: take a test project's path from `project_dir`.
 - Plain Ctrl+S is bound only inside the editor (`EditorView` context).
 - The centre has two layouts (`layout` in the settings): one row of tabs, or
   files above a terminal panel. Both use the same list of tabs in

@@ -3211,9 +3211,7 @@ mod tests {
             return;
         }
         // The repository has to exist before the window opens the folder.
-        let repo = std::env::temp_dir().join(format!("wercode-ws-gitpanel-{}", std::process::id())).join("one");
-        let _ = std::fs::remove_dir_all(&repo);
-        std::fs::create_dir_all(&repo).unwrap();
+        let repo = project_dir("gitpanel");
         let git = |args: &[&str]| {
             assert!(Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "{args:?}");
         };
@@ -4990,13 +4988,16 @@ three
         let layout = reopened.read_with(cx, |w, cx| w.terminals().read(cx).layout(cx));
         assert_eq!(shape(&layout), (vec![2, 1, 0], 1));
 
-        // Switching away and back keeps the tabs too.
+        // Switching away and back keeps the tabs too. A shell still starting counts as
+        // busy, and the question about it would keep the window where it is.
+        cx.update(|cx| cx.global_mut::<crate::theme::AppState>().settings.confirm_close = false);
         let two = normalize(&f.dir.join("two"));
         for target in [two, root.clone()] {
             cx.update_window(f.window, |_, window, cx| {
                 f.workspace.update(cx, |w, cx| w.switch_to(target.clone(), window, cx));
             })
             .unwrap();
+            assert_eq!(f.workspace.read_with(cx, |w, _| w.root()), Some(target));
         }
         let layout = f.workspace.read_with(cx, |w, cx| w.terminals().read(cx).layout(cx));
         assert_eq!(shape(&layout), (vec![2, 1, 0], 1));

@@ -26,6 +26,7 @@ use crate::editor::{RenameSymbol, Save, SplitEditorDown, SplitEditorRight};
 use crate::bookmarks::{self, GoToBookmark, NextBookmark, PreviousBookmark, ToggleBookmark};
 use crate::symbols::{GoToProjectSymbol, GoToSymbol, SymbolPicker, SymbolsEvent};
 use crate::lsp::RestartLanguageServers;
+use crate::notices::OpenLog;
 use crate::panel::git as git_panel;
 use crate::panel::problems::severity_icon;
 use crate::panel::{
@@ -227,6 +228,7 @@ fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
         (t("Git: Stage All Changes"), Box::new(git_panel::StageAll)),
         (t("Git: Show All Changes"), Box::new(git_panel::ShowAllChanges)),
         (t("Help: Check for Updates"), Box::new(CheckForUpdates)),
+        (t("Help: Open Log"), Box::new(OpenLog)),
         (t("Help: Star Wercode on GitHub"), Box::new(StarOnGitHub)),
     ]
 }
@@ -1108,7 +1110,8 @@ impl Workspace {
                     });
                 }
                 Ok(1) => {
-                    let _ = this.update_in(cx, |this, window, _| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        terminals.update(cx, |area, cx| area.forget_drafts(cx));
                         this.closing = true;
                         window.remove_window();
                     });
@@ -1183,12 +1186,23 @@ impl Workspace {
         if !path.exists() {
             let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, ""));
             if let Err(e) = made {
-                eprintln!("could not create {}: {e}", path.display());
+                log::error!("could not create {}: {e}", path.display());
                 return;
             }
         }
+        self.show_own_file(path, None, window, cx);
+    }
+
+    /// Shows a file of Wercode's own, at a line and column if given.
+    pub(crate) fn show_own_file(
+        &mut self,
+        path: PathBuf,
+        at: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.project.is_some() {
-            self.open_file(path, None, window, cx);
+            self.open_file(path, at, window, cx);
         } else {
             // No project, no editor tabs: hand the file to the system.
             cx.open_with_system(&path);
@@ -1302,7 +1316,7 @@ impl Workspace {
         if let Some(path) = &self.state_path
             && let Err(e) = state::save_to(path, state)
         {
-            eprintln!("could not save {}: {e}", path.display());
+            log::error!("could not save {}: {e}", path.display());
         }
     }
 
@@ -1850,6 +1864,10 @@ impl Workspace {
     fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // The tabs of the project being left are kept for when it is opened again.
         self.remember_layout(cx);
+        if let Some(project) = &self.project {
+            // Asked about before, if there were any.
+            project.terminals.update(cx, |area, cx| area.forget_drafts(cx));
+        }
         self.state = self.fresh_state();
         self.state.touch_recent(&path);
         let layout = self.state.layouts.get(&path).cloned();
@@ -2822,6 +2840,11 @@ impl Render for Workspace {
                 cx.open_url(wercode_core::update::REPO_URL);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &OpenLog, window, cx| {
+                this.palette = None;
+                this.open_log(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &CloseForUpdate, window, cx| this.close_window(window, cx)))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| this.new_window(window, cx)))
             .on_action(cx.listener(|this, _: &SwitchProject, _, cx| {
@@ -2856,6 +2879,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, a: &Find, window, cx| this.forward(a, window, cx)))
             .on_action(cx.listener(|this, a: &RenameTab, window, cx| this.forward(a, window, cx)))
             .when(zen.is_none(), |d| d.child(self.render_title(cx)))
+            .children(self.render_notices(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(status)
             .when(zen == Some(true), |d| d.child(self.render_zen_note(cx)))
@@ -4577,6 +4601,131 @@ three
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
         assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// Another run of Wercode in this test, with its sessions in `base`.
+    fn start_session(cx: &mut TestAppContext, base: &std::path::Path) {
+        let session = wercode_core::session::Session::start(base).unwrap();
+        cx.update(|cx| crate::session::init(session, cx));
+    }
+
+    /// What a Wercode that is gone left of `path`.
+    fn leave_draft(base: &std::path::Path, path: &std::path::Path, text: &str, crashed: bool) {
+        let gone = wercode_core::session::Session::start(base).unwrap();
+        let slot = gone.slot();
+        let modified = wercode_core::document::modified(path);
+        let draft = wercode_core::session::Draft { path: path.into(), text: text.into(), format: Default::default(), modified };
+        slot.write(slot.turn(), &draft).unwrap();
+        if crashed {
+            std::fs::write(gone.crash_mark(), "").unwrap();
+        }
+    }
+
+    fn drafts(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let sessions = std::fs::read_dir(base).unwrap().flatten().filter(|e| e.path().is_dir());
+        sessions
+            .flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "draft"))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    async fn edits_a_crash_left_unsaved_come_back(cx: &mut TestAppContext) {
+        let root = project_dir("recover");
+        let (path, gone) = (root.join("notes.txt"), root.join("gone.txt"));
+        std::fs::write(&path, "one\n").unwrap();
+        let base = root.parent().unwrap().join("sessions");
+        leave_draft(&base, &path, "one\ntwo\n", false);
+        leave_draft(&base, &gone, "only here\n", true);
+        start_session(cx, &base);
+        let f = open(cx, "recover");
+        let editor = |cx: &mut TestAppContext, path: &std::path::Path| {
+            f.workspace.read_with(cx, |w, cx| w.terminals().read(cx).editor_for(path, cx)).expect("the file has a tab")
+        };
+        let notes = editor(cx, &path);
+        wait_until(cx, "the edits", |cx| notes.read_with(cx, |e, cx| e.text(cx) == "one\ntwo\n" && e.is_dirty()));
+        // The file is gone, what was typed in it is not.
+        let lost = editor(cx, &gone);
+        wait_until(cx, "the lost file", |cx| lost.read_with(cx, |e, cx| e.text(cx) == "only here\n" && e.is_dirty()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n", "nothing is saved by itself");
+
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("notice-crash").is_some());
+        })
+        .unwrap();
+        cx.update(crate::session::crash_told);
+        assert!(!cx.update(|cx| crate::session::crashed(cx)));
+
+        // Saved, there is nothing left to bring back.
+        assert_eq!(drafts(&base).len(), 2);
+        cx.update_window(f.window, |_, window, cx| {
+            lost.update(cx, |e, cx| e.save(|_, _| {}, window, cx));
+            notes.update(cx, |e, cx| e.save(|_, _| {}, window, cx));
+        })
+        .unwrap();
+        wait_until(cx, "the drafts to go", |_| drafts(&base).is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        assert_eq!(std::fs::read_to_string(&gone).unwrap(), "only here\n");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn unsaved_edits_are_kept_until_the_user_gives_them_up(cx: &mut TestAppContext) {
+        let root = project_dir("draft");
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let base = root.parent().unwrap().join("sessions");
+        start_session(cx, &base);
+        let f = open(cx, "draft");
+        cx.update_window(f.window, |_, window, cx| {
+            f.workspace.update(cx, |w, cx| w.open_file(path.clone(), None, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, window, cx| window.input("zero ", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(drafts(&base).is_empty(), "not on every key");
+        cx.executor().advance_clock(std::time::Duration::from_secs(3));
+        wait_until(cx, "the draft", |_| !drafts(&base).is_empty());
+        let text = std::fs::read_to_string(&drafts(&base)[0]).unwrap();
+        assert!(text.contains("zero one"), "{text}");
+
+        let closed = cx
+            .update_window(f.window, |_, window, cx| f.workspace.update(cx, |w, cx| w.should_close(window, cx)))
+            .unwrap();
+        assert!(!closed);
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(drafts(&base).is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[gpui_kit::test]
+    async fn a_mistake_in_the_settings_file_is_shown(cx: &mut TestAppContext) {
+        let f = open(cx, "mistake");
+        let file = f.dir.join("settings.toml");
+        std::fs::write(&file, "\nfont_size = \"big\"\n").unwrap();
+        let shown = |cx: &mut TestAppContext| {
+            cx.update_window(f.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("notice-settings").is_some()
+            })
+            .unwrap()
+        };
+        assert!(!shown(cx));
+        cx.update(|cx| {
+            crate::theme::set_settings_path(Some(file.clone()), cx);
+            crate::theme::reload_settings(cx);
+        });
+        assert!(shown(cx));
+        std::fs::write(&file, "font_size = 17\n").unwrap();
+        cx.update(crate::theme::reload_settings);
+        assert!(!shown(cx));
+        assert_eq!(cx.update(|cx| cx.global::<crate::theme::AppState>().settings.font_size), 17.0);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

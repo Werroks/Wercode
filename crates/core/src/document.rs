@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::SystemTime;
 use crate::i18n::{t, tf};
+use serde::{Deserialize, Serialize};
 
 /// Files above this size are not opened in the editor.
 pub const MAX_SIZE: u64 = 20 * 1024 * 1024;
@@ -11,7 +12,7 @@ pub const MAX_SIZE: u64 = 20 * 1024 * 1024;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// What has to be put back when the text is saved.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Format {
     /// Lines end with CR LF on disk; in memory they always end with LF.
     pub crlf: bool,

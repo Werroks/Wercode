@@ -86,7 +86,7 @@ fn now() -> u64 {
 
 /// The folder servers are fetched into.
 pub fn servers_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "wercode").map(|d| d.data_local_dir().join("servers"))
+    crate::config::data_dir().map(|dir| dir.join("servers"))
 }
 
 /// How to run the server fetched into `dir` as `name`, if it is there.

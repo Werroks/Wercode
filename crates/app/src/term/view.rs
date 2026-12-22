@@ -504,7 +504,7 @@ impl TerminalView {
             let path = match saving.await {
                 Ok(path) => path,
                 Err(error) => {
-                    eprintln!("wercode: could not save the pasted picture: {error}");
+                    log::error!("could not save the pasted picture: {error}");
                     return;
                 }
             };

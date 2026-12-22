@@ -137,9 +137,9 @@ fn keep_fetched_servers_updated(cx: &mut App) {
                 let results = cx.background_executor().spawn(async move { lsp::download::update_all(&fetchable) }).await;
                 for (name, result) in results {
                     match result {
-                        Ok(true) => eprintln!("language server updated: {name}"),
+                        Ok(true) => log::info!("language server updated: {name}"),
                         Ok(false) => {}
-                        Err(error) => eprintln!("language server {name} not updated: {error}"),
+                        Err(error) => log::error!("language server {name} not updated: {error}"),
                     }
                 }
             }
@@ -217,7 +217,7 @@ pub fn apply_file_edits(files: Vec<FileEdits>, cx: &mut App) {
             .spawn(async move {
                 for file in closed {
                     if let Err(error) = write_edits(&file) {
-                        eprintln!("could not change {}: {error}", file.path.display());
+                        log::error!("could not change {}: {error}", file.path.display());
                     }
                 }
             })

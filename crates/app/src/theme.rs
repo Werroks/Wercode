@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, px, rgb};
-use wercode_core::config::Settings;
+use wercode_core::config::{Mistake, Settings};
 use wercode_core::i18n::{self, Language};
 use wercode_core::theme::{Appearance, Rgb, Theme as Scheme};
 
@@ -13,6 +13,8 @@ pub struct AppState {
     pub settings: Settings,
     /// Where the settings screen writes; `None` keeps changes in memory only.
     pub settings_path: Option<PathBuf>,
+    /// Why the file as it is now is not in use, until the user has seen it.
+    pub mistake: Option<Mistake>,
 }
 
 impl Global for AppState {}
@@ -95,8 +97,9 @@ pub fn apply(settings: Settings, cx: &mut App) {
         t.mono_font_size = mono_size;
     });
 
-    let settings_path = cx.try_global::<AppState>().and_then(|state| state.settings_path.clone());
-    cx.set_global(AppState { scheme, settings, settings_path });
+    let (settings_path, mistake) =
+        cx.try_global::<AppState>().map(|state| (state.settings_path.clone(), state.mistake.clone())).unwrap_or_default();
+    cx.set_global(AppState { scheme, settings, settings_path, mistake });
     crate::keymap::apply(cx);
     cx.refresh_windows();
 }
@@ -105,6 +108,15 @@ pub fn apply(settings: Settings, cx: &mut App) {
 /// touch the user's own settings.
 pub fn set_settings_path(path: Option<PathBuf>, cx: &mut App) {
     cx.global_mut::<AppState>().settings_path = path;
+}
+
+/// Shows in every window what is wrong with the settings file, or stops.
+pub fn set_mistake(mistake: Option<Mistake>, cx: &mut App) {
+    if let Some(mistake) = &mistake {
+        log::warn!("{} is not in use, line {:?}: {}", mistake.path.display(), mistake.line, mistake.error);
+    }
+    cx.global_mut::<AppState>().mistake = mistake;
+    cx.refresh_windows();
 }
 
 /// Changes the settings: every window shows the result at once, and the file
@@ -149,7 +161,12 @@ pub fn change_keys(cx: &mut App, command: &str, keys: Option<Vec<String>>) -> Re
 pub fn reload_settings(cx: &mut App) {
     let Some(path) = cx.global::<AppState>().settings_path.clone() else { return };
     // A file with a mistake in it keeps the settings that are in use.
-    if let (settings, None) = wercode_core::config::load_from(&path) {
+    let (settings, mistake) = wercode_core::config::load_from(&path);
+    let good = mistake.is_none();
+    if mistake != cx.global::<AppState>().mistake {
+        set_mistake(mistake, cx);
+    }
+    if good {
         apply(settings, cx);
     }
 }

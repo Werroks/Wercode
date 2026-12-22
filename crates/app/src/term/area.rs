@@ -438,6 +438,12 @@ impl TerminalArea {
         if let Some(layout) = layout {
             this.restore(layout, window, cx);
         }
+        // Edits the last run did not save must be seen, whatever tabs it had.
+        for path in crate::session::waiting(&this.root_dir, cx) {
+            if this.find_file(&path, cx).is_none() {
+                this.push_editor(path, window, cx);
+            }
+        }
         if this.tabs.is_empty() {
             this.add_tab(window, cx);
         } else {
@@ -919,6 +925,9 @@ impl TerminalArea {
                 }
             }
             Ok(1) => {
+                for editor in &dirty {
+                    let _ = editor.update(cx, |editor, _| editor.forget_draft());
+                }
                 let _ = this.update_in(cx, |this, window, cx| done(this, window, cx));
             }
             _ => {}
@@ -985,6 +994,13 @@ impl TerminalArea {
     pub fn shown_editor(&self, cx: &App) -> Option<Entity<EditorView>> {
         let index = if Self::docked(cx) { self.shown(false)? } else { self.active };
         self.tabs.get(index)?.editor().cloned()
+    }
+
+    /// The user gave up the unsaved edits of every file here.
+    pub fn forget_drafts(&self, cx: &mut App) {
+        for editor in self.tabs.iter().flat_map(|t| t.editors()) {
+            editor.update(cx, |editor, _| editor.forget_draft());
+        }
     }
 
     /// How many open files have edits that are not saved.

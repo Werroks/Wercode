@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use wercode_core::document::{self, Document, Format, LoadError};
 use wercode_core::changes::{self as merge, Keep, Region};
 use wercode_core::git;
+use wercode_core::session::{Draft, Slot};
 use wercode_core::vim::{Command as VimCommand, Mode as VimMode, Outcome as VimOutcome, Vim};
 use wercode_core::i18n::{t, tf};
 use wercode_core::linediff::{self, Kind};
@@ -63,6 +64,9 @@ const TYPING_PAUSE: Duration = Duration::from_millis(300);
 const FORMAT_WAIT: Duration = Duration::from_secs(2);
 /// The indent asked of a formatter that has no rule of its own.
 const FORMAT_INDENT: u32 = 4;
+/// Unsaved edits are written to a draft this long after the first of them,
+/// so a crash takes no more than that.
+const DRAFT_PAUSE: Duration = Duration::from_secs(2);
 
 /// The shortcut for saving is bound with the others, in `keymap`.
 pub fn init(_: &mut App) {}
@@ -390,6 +394,12 @@ pub struct EditorView {
     dirty: bool,
     /// Another program wrote the file while there are unsaved edits here.
     changed_on_disk: bool,
+    /// Where the unsaved edits are kept in case Wercode does not get to the end.
+    draft: Option<Slot>,
+    draft_task: Option<Task<()>>,
+    /// The unsaved edits are from the last run, and the user has not said
+    /// what to do with them.
+    recovered: bool,
     /// Why the file is not shown: too large, not text, unreadable.
     problem: Option<String>,
     /// The file is a picture: shown as one, never edited.
@@ -506,6 +516,7 @@ impl EditorView {
             this.text_changed(cx);
             this.mark_later(cx);
             this.conflicts_later(cx);
+            this.draft_later(cx);
             if !this.dirty {
                 this.dirty = true;
                 cx.emit(EditorEvent::Changed);
@@ -582,6 +593,9 @@ impl EditorView {
             loaded: false,
             dirty: false,
             changed_on_disk: false,
+            draft: None,
+            draft_task: None,
+            recovered: false,
             problem: None,
             picture_kind,
             picture: None,
@@ -645,6 +659,9 @@ impl EditorView {
         }
         bookmarks::moved(&self.path, &path, cx);
         self.path = path;
+        if self.dirty {
+            self.draft_later(cx);
+        }
         self.show_problems(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -991,7 +1008,66 @@ impl EditorView {
         .detach();
     }
 
-    fn show(&mut self, result: Result<Document, LoadError>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes the unsaved edits to a draft in a moment, unless that is
+    /// already on its way.
+    fn draft_later(&mut self, cx: &mut Context<Self>) {
+        if self.draft_task.is_some() {
+            return;
+        }
+        if self.draft.is_none() {
+            self.draft = crate::session::slot(cx);
+        }
+        let Some(slot) = self.draft.clone() else { return };
+        self.draft_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_PAUSE).await;
+            let taken = this.update(cx, |this, cx| {
+                this.draft_task = None;
+                let draft = Draft { path: this.path.clone(), text: this.value(cx), format: this.format, modified: this.modified };
+                this.dirty.then(|| (slot.turn(), draft))
+            });
+            let Ok(Some((turn, draft))) = taken else { return };
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = slot.write(turn, &draft) {
+                        log::error!("could not keep a draft of {}: {e}", draft.path.display());
+                    }
+                })
+                .detach();
+        }));
+    }
+
+    /// The unsaved edits are saved, or not wanted any more.
+    pub fn forget_draft(&mut self) {
+        self.draft_task = None;
+        self.recovered = false;
+        if let Some(slot) = self.draft.take() {
+            slot.clear();
+        }
+    }
+
+    fn show(&mut self, mut result: Result<Document, LoadError>, window: &mut Window, cx: &mut Context<Self>) {
+        // What was not saved last time comes back when the file is first opened;
+        // read again, the file replaces what was edited here.
+        self.forget_draft();
+        let left = if self.loaded { None } else { crate::session::take(&self.path, cx) };
+        let mut outdated = false;
+        if let Some((draft, slot)) = left {
+            // The file itself may be gone; the edits are not.
+            if matches!(result, Err(LoadError::Io(_))) {
+                result = Ok(Document { text: String::new(), format: draft.format, modified: None });
+            }
+            match &mut result {
+                Ok(doc) if doc.text != draft.text => {
+                    outdated = doc.modified.is_some() && doc.modified != draft.modified;
+                    doc.text = draft.text;
+                    self.recovered = true;
+                    self.draft = Some(slot);
+                }
+                Ok(_) => slot.clear(),
+                // Not text any more: the draft waits for the next start.
+                Err(_) => {}
+            }
+        }
         match result {
             Ok(doc) => {
                 let first = !self.loaded;
@@ -1050,8 +1126,8 @@ impl EditorView {
                 self.problem = Some(error.message());
             }
         }
-        self.dirty = false;
-        self.changed_on_disk = false;
+        self.dirty = self.recovered;
+        self.changed_on_disk = outdated;
         self.error = None;
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -1132,13 +1208,19 @@ impl EditorView {
     ) {
         let text = self.state.read(cx).value().to_string();
         let (path, format) = (self.path.clone(), self.format);
+        let written = text.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { document::save(&path, &text, format) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(modified) => {
                         this.modified = modified;
-                        this.dirty = false;
+                        this.forget_draft();
+                        // What was typed while the file was being written is not in it.
+                        this.dirty = this.value(cx) != written;
+                        if this.dirty {
+                            this.draft_later(cx);
+                        }
                         this.changed_on_disk = false;
                         this.error = None;
                         this.send_text(cx);
@@ -1512,6 +1594,25 @@ impl EditorView {
         if let Some(error) = &self.error {
             return Some(bar().id("editor-error").text_color(theme.danger).child(error.clone()).into_any_element());
         }
+        if self.recovered && !self.changed_on_disk {
+            return Some(
+                bar()
+                    .id("editor-recovered")
+                    .test_support()
+                    .text_color(theme.warning)
+                    .child(div().flex_1().min_w_0().child(t("Changes that were not saved last time are back.")))
+                    .child(Button::new("editor-recovered-discard").small().label(t("Discard")).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.reload(window, cx),
+                    )))
+                    .child(Button::new("editor-recovered-keep").small().ghost().label(t("Keep")).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.recovered = false;
+                            cx.notify();
+                        },
+                    )))
+                    .into_any_element(),
+            );
+        }
         if !self.changed_on_disk {
             return None;
         }
@@ -1526,6 +1627,7 @@ impl EditorView {
                 .child(Button::new("editor-keep").small().ghost().label(t("Keep My Changes")).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         this.changed_on_disk = false;
+                        this.recovered = false;
                         cx.notify();
                     },
                 )))

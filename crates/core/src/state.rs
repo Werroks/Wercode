@@ -181,7 +181,7 @@ pub fn save(state: &State) {
     if let Some(path) = state_path()
         && let Err(e) = save_to(&path, state)
     {
-        eprintln!("could not save {}: {e}", path.display());
+        log::error!("could not save {}: {e}", path.display());
     }
 }
 

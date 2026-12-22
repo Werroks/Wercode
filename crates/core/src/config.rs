@@ -137,29 +137,48 @@ pub fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "wercode").map(|d| d.config_dir().to_path_buf())
 }
 
+/// Where Wercode keeps what it makes for itself: language servers, the log,
+/// drafts. Unlike the settings, this stays on this computer.
+pub fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "wercode").map(|d| d.data_local_dir().to_path_buf())
+}
+
 pub fn settings_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("settings.toml"))
 }
 
+/// Why the settings file could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mistake {
+    pub path: PathBuf,
+    /// The line it is on, 1-based, when that is known.
+    pub line: Option<u32>,
+    /// In the words of the parser or of the system.
+    pub error: String,
+}
+
 /// Loads settings. A missing file gives defaults; a broken file gives defaults
 /// plus a message for the user, and never stops the app from starting.
-pub fn load() -> (Settings, Option<String>) {
+pub fn load() -> (Settings, Option<Mistake>) {
     match settings_path() {
         Some(path) => load_from(&path),
         None => (Settings::default(), None),
     }
 }
 
-pub fn load_from(path: &Path) -> (Settings, Option<String>) {
+pub fn load_from(path: &Path) -> (Settings, Option<Mistake>) {
+    let mistake = |line, error: String| (Settings::default(), Some(Mistake { path: path.to_path_buf(), line, error }));
     match std::fs::read_to_string(path) {
         Ok(text) => match toml::from_str::<Settings>(&text) {
             Ok(s) => (s, None),
-            Err(e) => (
-                Settings::default(),
-                Some(format!("{}: {}", path.display(), e)),
-            ),
+            Err(e) => {
+                let line = e.span().map(|span| text.as_bytes()[..span.start.min(text.len())].iter().filter(|b| **b == b'\n').count());
+                mistake(line.map(|before| before as u32 + 1), e.message().trim().replace('\n', " "))
+            }
         },
-        Err(_) => (Settings::default(), None),
+        // Never written: everything is as it comes.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
+        Err(e) => mistake(None, e.to_string()),
     }
 }
 
@@ -304,6 +323,22 @@ mod tests {
         assert!(!s.panel_on_right());
         let s: Settings = toml::from_str("panel_side = \"Right\"").unwrap();
         assert!(s.panel_on_right());
+    }
+
+    #[test]
+    fn a_mistake_in_the_file_is_told_with_its_line() {
+        let dir = std::env::temp_dir().join(format!("wercode-mistake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        assert_eq!(load_from(&path).1, None, "no file is no mistake");
+        std::fs::write(&path, "# mine\nfont_size = \"big\"\n").unwrap();
+        let (settings, mistake) = load_from(&path);
+        let mistake = mistake.unwrap();
+        assert_eq!((settings.font_size, mistake.line), (Settings::default().font_size, Some(2)));
+        assert!(!mistake.error.is_empty() && !mistake.error.contains('\n'), "{}", mistake.error);
+        std::fs::write(&path, b"theme = \"\xff\"").unwrap();
+        assert!(load_from(&path).1.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

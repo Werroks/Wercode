@@ -24,6 +24,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
 
 - `crates/core` — no window, tested without a GPU: settings, state, themes, tasks,
   which lines of a file changed (`linediff`),
+  what a run keeps in case it ends badly: drafts of unsaved edits and the
+  mark of a crash (`session`), the log (`logfile`),
   shell lookup, PTY terminal, pictures pasted into it (`pasted`), links, git
   status, file listing, finding a file
   by name, reading and
@@ -44,6 +46,8 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   `lsp.rs` (the shared language servers), `panel/problems.rs` (their list),
   `diff.rs` (the changes to a file in a tab), `changes.rs` (every change
   in one tab, with buttons for each hunk),
+  `notices.rs` (strips under the title: a crash, a mistake in the settings),
+  `session.rs` (this run's drafts, for every window),
   `settings.rs` (the settings screen), `keymap.rs` (every shortcut, and the
   user's own from `[keys]`), `assets.rs` (bundled icons), `theme.rs`,
   `whats_new.rs` (the card that tells what is new after an update).
@@ -86,6 +90,10 @@ A desktop terminal with a file tree, git and (later) an editor next to it. Rust,
   state. Windows get the path passed in; tests pass one in a temp folder.
 - A test must not write the user's `settings.toml` either: the settings path
   lives in `AppState` and stays unset in tests unless one sets a temp file.
+- A failure the user does not see goes to `log::error!`, never `eprintln!`:
+  a release build on Windows has no console.
+- Drafts are kept only once `crate::session::init` was called, so tests keep
+  none unless they start a session in a temp folder.
 - An element a UI test clicks by id needs `.test_support()`, unless it is a
   library button.
 - Plain Ctrl+S is bound only inside the editor (`EditorView` context).

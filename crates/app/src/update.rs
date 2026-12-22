@@ -192,6 +192,6 @@ fn finish(cx: &mut App) {
     if let Some(staged) = &updater.staged
         && let Err(error) = update::apply(staged, updater.relaunch)
     {
-        eprintln!("update not installed: {error}");
+        log::error!("update not installed: {error}");
     }
 }

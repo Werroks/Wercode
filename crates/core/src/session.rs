@@ -82,7 +82,7 @@ pub struct Session {
     /// Drafts of a Wercode that is gone, until their files are opened.
     found: Mutex<Vec<Found>>,
     crashed: bool,
-    _lock: File,
+    lock: File,
 }
 
 impl Session {
@@ -100,7 +100,7 @@ impl Session {
         let lock = open_lock(&dir.join(LOCK))?;
         lock.lock()?;
         let mut session =
-            Session { dir, next: AtomicU64::new(0), found: Mutex::default(), crashed: false, _lock: lock };
+            Session { dir, next: AtomicU64::new(0), found: Mutex::default(), crashed: false, lock };
 
         for entry in std::fs::read_dir(base)?.flatten() {
             let left = entry.path();
@@ -191,6 +191,14 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    /// Closing the file is not enough on Unix: a program being started at that
+    /// very moment has a copy of it, and the lock would last until it runs.
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
+}
+
 fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).truncate(false).write(true).open(path)
 }
@@ -236,6 +244,8 @@ mod tests {
 
         let second = Session::start(&base).unwrap();
         assert!(second.take(file).is_none(), "the first one still runs");
+        // What a program started at this moment holds for an instant on Unix.
+        let copy = first.lock.try_clone().unwrap();
         drop(first);
 
         let third = Session::start(&base).unwrap();
@@ -250,7 +260,7 @@ mod tests {
         drop(third);
         let fourth = Session::start(&base).unwrap();
         assert!(fourth.take(file).is_some());
-        drop((slot, second, fourth));
+        drop((slot, second, fourth, copy));
         let _ = std::fs::remove_dir_all(&base);
     }
 

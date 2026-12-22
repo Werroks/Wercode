@@ -117,6 +117,9 @@ smaller VS Code.
 - **A dot on the tab when an agent is done:** a terminal out of sight that worked a while and
   went quiet, rang the bell or asked for a notification gets a blue dot until you look at it. With
   the window in the background, its taskbar button flashes (the Dock icon bounces on macOS)
+- **See what the agent changed, and take it back:** mark a moment before giving it a task
+  (Ctrl+Shift+H), and **Since the Mark** shows only what changed after it, apart from your own
+  uncommitted edits. Take back one piece, a file or everything
 
 **Terminal**
 - Your own shell: PowerShell, cmd, Git Bash, WSL, bash, zsh, fish (found automatically)
@@ -125,14 +128,19 @@ smaller VS Code.
   spaces in them included; a selection dragged past the top or the bottom scrolls the output
 - Tabs, splits and each terminal's folder come back after a restart; new tabs and splits
   start where the shell is, in any shell
+- Each command is marked at the left edge: go from one to the next (Ctrl+Shift+PageUp / PageDown),
+  see how it ended and how long it took, click the mark to copy its output (in cmd, only the
+  prompts are marked)
 - Typing `exit` in the last terminal closes the window
 - Tasks: the scripts of `package.json`, Cargo and Go commands, `Makefile` targets and `justfile`
   recipes in one list (Ctrl+Shift+X); the chosen one runs in a new terminal tab
 
 **Files and editor**
-- File tree with git status colours, `.gitignore` respected, follows the disk live
+- File tree with git status colours, follows the disk live; what `.gitignore` leaves out, such as
+  `.env`, shows at the click of a button
 - Go to any file by a few letters of its name, search and replace across the whole project
 - Built-in editor with syntax colours for 20 languages, find and replace, undo
+- Unsaved edits come back after a crash or a power cut
 - **Two files side by side** in one tab, to the right or below, with a line to drag between
   them: the buttons on the file's tab bar, **Open to the Side** in the file tree, or drop a tab
   onto a file
@@ -147,7 +155,8 @@ smaller VS Code.
   each piece
 - **Merge conflicts with buttons:** **Accept Current**, **Accept Incoming** or **Accept Both**
   over each conflict; the last one stages the file
-- Stage, unstage, commit, discard; push, pull and fetch
+- Stage, unstage, commit, discard; amend the last commit; stash changes and bring them back;
+  push, pull and fetch
 - Commit graph with branches and tags; click a commit to see what it changed
 - Branch, commits to push and pull, and changes in the status bar; switch, create and delete
   branches, and check out the ones that are only on the remote
@@ -229,6 +238,7 @@ the new keys (or edit the `[keys]` table of `settings.toml`).
 | Ctrl+Shift+F | Find in files |
 | Ctrl+Shift+G | Git panel |
 | Ctrl+Shift+A | All changes in one tab |
+| Ctrl+Shift+H | Mark this moment, to see later what changed since |
 | Ctrl+Shift+M | Problems |
 | Ctrl+Shift+B | Show or hide the side panel |
 | Shift+Enter or Ctrl+Enter | New line in the prompt of Claude Code, Codex or PowerShell |
@@ -240,6 +250,7 @@ the new keys (or edit the `[keys]` table of `settings.toml`).
 | Ctrl+Shift+D / Ctrl+Shift+E | Split right / split down |
 | Ctrl+Shift+W | Close the split |
 | Ctrl+Shift+S | Find in terminal output |
+| Ctrl+Shift+PageUp / PageDown | Previous / next command in the terminal |
 | Ctrl+Shift+X / Ctrl+Shift+L | Run a task / run the last task again |
 | Ctrl+Shift+J | Show or hide the terminal (terminal-below layout) |
 | Ctrl+Shift+Enter | Commit |

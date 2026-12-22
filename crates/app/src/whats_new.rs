@@ -7,11 +7,11 @@ use wercode_core::i18n::t;
 /// One line for each thing that is new in this version.
 pub fn items() -> Vec<&'static str> {
     vec![
-        t("A blue dot on a terminal tab when the agent in it is done or waits for you"),
-        t("New tabs and splits start in the shell's folder in cmd, Git Bash and on macOS"),
-        t("Typing exit in the last terminal closes the window"),
-        t("Paths with spaces in them are links too, such as the folder in a PowerShell prompt"),
-        t("A selection dragged past the top or the bottom of a terminal scrolls its output"),
+        t("Mark a moment before giving an agent a task, then see only what changed since, or take it back"),
+        t("Unsaved edits come back after a crash"),
+        t("Each command in a terminal is marked: go from one to the next, click to copy its output"),
+        t("Amend the last commit, or stash changes and bring them back"),
+        t("The file tree can show ignored files, such as .env"),
     ]
 }
 

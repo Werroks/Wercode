@@ -99,6 +99,13 @@ jobs:
         run: cargo build --release --locked -p wercode --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Bundle
         if: env.SHIP == 'true'
+        # Without the secrets (a fork) the app is signed ad hoc, not notarized.
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: sh packaging/macos/bundle.sh "${{ needs.version.outputs.version }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: env.SHIP == 'true'
